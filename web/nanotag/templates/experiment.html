@@ -291,7 +291,11 @@
       <td class="small">{% if r.status == 'done' %}
         <a class="btn small primary" href="{{ url_for('cluster_report', run_id=r.id) }}" target="_blank">📈 HTML report</a>
         <a class="btn small" href="{{ url_for('cluster_zip', run_id=r.id) }}">all outputs (ZIP)</a>
-        <a class="btn small" href="{{ url_for('cluster_labels_csv', run_id=r.id) }}">labels CSV</a>{% endif %}</td>
+        <a class="btn small" href="{{ url_for('cluster_labels_csv', run_id=r.id) }}">labels CSV</a>
+        {% for k in r.chosen_ks %}<div style="margin-top:4px">At chosen K = {{ k }}:
+          <a class="btn small" href="{{ url_for('cluster_report_k', run_id=r.id, k=k) }}" target="_blank">📈 report</a>
+          <a class="btn small" href="{{ url_for('cluster_k_zip', run_id=r.id, k=k) }}">ZIP</a>
+          <a class="btn small" href="{{ url_for('cluster_k_labels_csv', run_id=r.id, k=k) }}">labels CSV</a></div>{% endfor %}{% endif %}</td>
       <td>{% if r.can_delete %}
         <form method="post" action="{{ url_for('cluster_delete', run_id=r.id) }}" onsubmit="return confirm('Delete run “{{ r.name }}” and its outputs?')">
           <button class="danger small">🗑</button></form>{% endif %}</td>

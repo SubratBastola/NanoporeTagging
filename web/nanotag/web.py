@@ -1,4 +1,5 @@
 """Flask web application (pages, REST endpoints, uploads, exports) + the Dash Tagger."""
+import html as _html
 import io
 import json
 import math
@@ -41,6 +42,14 @@ def create_app():
         SESSION_PERMANENT=False,            # session cookie ends when the browser closes
         SEND_FILE_MAX_AGE_DEFAULT=None,
     )
+    # gzip text responses (pages, JSON, the Tagger's data, plotly.js) so the site stays usable over a slow,
+    # high-latency VPN. Binary files (ABF, NPZ, ZIP, Zarr chunks) are left alone: their types are not listed.
+    app.config.update(COMPRESS_ALGORITHM=["gzip"], COMPRESS_ALGORITHM_STREAMING=["gzip"], COMPRESS_LEVEL=4)
+    try:
+        from flask_compress import Compress
+        Compress(app)
+    except ImportError:                     # an install without flask-compress still works, uncompressed
+        app.logger.warning("flask-compress is not installed: responses are sent uncompressed")
     lm = LoginManager(app)
     lm.login_view = "login"
 
@@ -77,7 +86,9 @@ def create_app():
         """Pages and data are never cached; static files are versioned (?v=<release>) instead."""
         p = request.path
         is_asset = p.startswith("/static/") or "/_dash-component-suites/" in p
-        if is_asset and request.args.get("v") == c.VERSION:
+        if p.startswith("/report-assets/") and resp.status_code == 200:   # file names carry their version
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif is_asset and request.args.get("v") == c.VERSION:
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif is_asset:
             resp.headers["Cache-Control"] = "no-cache"
@@ -435,6 +446,9 @@ def _register_routes(app):
             for s in A.list_sets(e["id"]):
                 all_sets.append({"id": s["id"], "label": f"{e['name']} / {s['name']} ({s['n_events']})",
                                  "exp_id": e["id"]})
+        from .report_views import chosen_list
+        for r in runs:
+            r["chosen_ks"] = chosen_list(r) if r["status"] == "done" else []
         for r in runs:
             r["set_names"] = ", ".join(next((x["label"] for x in all_sets if x["id"] == sid), str(sid))
                                        for sid in jload(r["set_ids_json"], []))
@@ -1034,37 +1048,146 @@ def _register_routes(app):
         get_exp_or_404(run["experiment_id"])
         return run
 
-    @app.get("/cluster/<int:run_id>/report")
-    def cluster_report(run_id):
-        run = _run_or_404(run_id)
-        p = Path(run["out_dir"] or "") / "cluster_report.html"
+    # ---------------------------------------------------------------- clustering report pages
+    # The report file on disk is never changed. What NanoTag adds - friendly cluster names, custom
+    # cluster colors, the extra Explore-other-K controls and the report at a chosen K - is added to the
+    # page as it is served (report_names.js and the figures redrawn by report_figs).
+    def _plotly_asset():
+        """(version, path) of the plotly.js file of the installed plotly package, or (None, None)."""
+        if not hasattr(_plotly_asset, "v"):
+            _plotly_asset.v = (None, None)
+            try:
+                import plotly
+                f = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    m = re.search(r"plotly\.js v(\d+\.\d+\.\d+)", fh.read(400))
+                if m:
+                    _plotly_asset.v = (m.group(1), f)
+            except Exception:       # noqa: BLE001
+                pass
+        return _plotly_asset.v
+
+    @app.get("/report-assets/plotly-<ver>.min.js")
+    def report_plotly(ver):
+        v, f = _plotly_asset()
+        if v is None or ver != v:
+            abort(404)
+        return send_file(f, mimetype="application/javascript", max_age=31536000)
+
+    def _share_plotly(doc):
+        """A report carries its own 4.8 MB copy of plotly.js. When it is the same version as the one this
+        server has, the page loads the server's copy instead: the browser keeps it, so over a slow link the
+        report comes down in a fraction of the time. A report with any other version keeps its own copy."""
+        m = re.search(r"<script>/\*\*\s*\n\* plotly\.js v(\d+\.\d+\.\d+)\n", doc)
+        if not m:
+            return doc
+        v, _ = _plotly_asset()
+        end = doc.find("</script>", m.end())
+        if v != m.group(1) or end < 0:
+            return doc
+        src = url_for("report_plotly", ver=v)
+        return doc[:m.start()] + f'<script src="{src}"></script>' + doc[end + len("</script>"):]
+
+    def _report_view(run, k=None):
+        from . import report_figs
+        if k is None or int(k) == int(run["final_k"] or 0):
+            return report_figs.default_view(run)
+        from . import report_views as RV
+        return {"k": int(k), "report": RV.chosen_dir(run, k) / "cluster_report.html", "chosen": True}
+
+    def _serve_report(run, view):
+        from . import report_views as RV
+        p = Path(view["report"])
         if not p.exists():
             abort(404)
-        # The report file itself is never changed. The friendly cluster names and the small script that
-        # shows / edits them in the report's tables are added to the page as it is served.
-        doc = p.read_text(encoding="utf-8", errors="replace")
-        names = _cluster_names(run_id)
-        boot = json.dumps({"run_id": run_id, "final_k": run["final_k"], "names": names,
-                           "figs": _named_figures(run, names)}).replace("</", "<\\/")
+        doc = _share_plotly(p.read_text(encoding="utf-8", errors="replace"))
+        names, colors = _cluster_names(run["id"]), RV.run_colors(run["id"])
+        rid, k = run["id"], view["k"]
+        from . import vendor
+        try:
+            pal = list(vendor.clustering().PALETTE)
+        except Exception:           # noqa: BLE001
+            pal = []
+        boot = {"run_id": rid, "final_k": k, "recommended_k": run["final_k"], "chosen": bool(view["chosen"]),
+                "k_bic": run["k_bic"], "names": names, "colors": colors, "palette": pal,
+                "figs": _named_figures(run, names, colors, view), "chosen_ks": RV.chosen_list(run),
+                "max_lines": RV.MAX_LINES, "max_line": RV.MAX_LINE,
+                "urls": {"report": url_for("cluster_report", run_id=rid),
+                         "report_k": url_for("cluster_report_k", run_id=rid, k=0)[:-1],
+                         "names": url_for("api_cluster_name", run_id=rid),
+                         "colors": url_for("api_cluster_colors", run_id=rid),
+                         "explore": url_for("api_cluster_explore", run_id=rid),
+                         "zip": (url_for("cluster_k_zip", run_id=rid, k=k) if view["chosen"]
+                                 else url_for("cluster_zip", run_id=rid)),
+                         "labels": (url_for("cluster_k_labels_csv", run_id=rid, k=k) if view["chosen"]
+                                    else url_for("cluster_labels_csv", run_id=rid))}}
+        boot = json.dumps(boot).replace("</", "<\\/")
         extra = (f"<script>window.NANOTAG_REPORT = {boot};</script>\n"
                  f"<script src=\"{url_for('static', filename='report_names.js', v=c.VERSION)}\"></script>\n")
         i = doc.rfind("</body>")
         doc = doc[:i] + extra + doc[i:] if i >= 0 else doc + extra
         return Response(doc, mimetype="text/html")
 
+    @app.get("/cluster/<int:run_id>/report")
+    def cluster_report(run_id):
+        run = _run_or_404(run_id)
+        return _serve_report(run, _report_view(run))
+
+    @app.get("/cluster/<int:run_id>/report/k/<int:k>")
+    def cluster_report_k(run_id, k):
+        """The run's full report at a K of its sweep chosen by the user (made on first use, then kept in
+        <run>/chosen_K<k>/ together with its result files). The recommended K is the run's own report."""
+        run = _run_or_404(run_id)
+        if run["status"] != "done":
+            abort(404)
+        if k == int(run["final_k"] or 0):
+            return redirect(url_for("cluster_report", run_id=run_id))
+        from . import report_views as RV
+        try:
+            RV.build_chosen(run, k)
+        except RV.SweepUnavailable as e:
+            return Response(f"<!DOCTYPE html><meta charset='utf-8'><title>Report at K = {k}</title>"
+                            f"<p style='font-family:sans-serif'>A report at K = {k} cannot be made for this run: "
+                            f"{_html.escape(str(e))}.</p>", status=409, mimetype="text/html")
+        return _serve_report(run, _report_view(run, k))
+
+    def _chosen_or_404(run, k):
+        from . import report_views as RV
+        if run["status"] != "done" or k == int(run["final_k"] or 0) or not RV.chosen_ready(run, k):
+            abort(404)
+        return RV.chosen_dir(run, k)
+
+    @app.get("/cluster/<int:run_id>/k/<int:k>/download.zip")
+    def cluster_k_zip(run_id, k):
+        run = _run_or_404(run_id)
+        d = _chosen_or_404(run, k)
+
+        def entries():
+            for p in sorted(d.rglob("*")):
+                if p.is_file() and p.name != "nanotag_chosen.json":
+                    yield str(p.relative_to(d)), p.read_bytes()
+        return Response(stream_with_context(stream_zip(entries())), mimetype="application/zip",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="{_download_name(run["name"])}_clustering_K{k}-chosen.zip"'})
+
+    @app.get("/cluster/<int:run_id>/k/<int:k>/labels.csv")
+    def cluster_k_labels_csv(run_id, k):
+        run = _run_or_404(run_id)
+        _chosen_or_404(run, k)
+        from . import report_views as RV
+        df = RV.chosen_labels_frame(run, RV.load_sweep(run), k)
+        return send_file(io.BytesIO(df.to_csv(index=False).encode()), as_attachment=True,
+                         download_name=f"{_download_name(run['name'])}_labels_K{k}-chosen.csv", mimetype="text/csv")
+
     def _cluster_names(run_id):
         """{"<K>": {"<cluster index>": "friendly name"}} for one clustering run."""
-        out = {}
-        with db() as con:
-            for r in rows(con, "SELECT k, cluster, name FROM cluster_names WHERE run_id=? ORDER BY k, cluster",
-                          (run_id,)):
-                out.setdefault(str(r["k"]), {})[str(r["cluster"])] = r["name"]
-        return out
+        from . import report_views as RV
+        return RV.run_names(run_id)
 
-    def _named_figures(run, names):
-        """The report's figures redrawn with the friendly names ({} if there are none). A problem here
-        never stops the report from opening: the figures then simply keep C0, C1, ..."""
-        if not names:
+    def _named_figures(run, names, colors=None, view=None):
+        """The report's figures redrawn with the friendly names and colors ({} if there are none). A problem
+        here never stops the report from opening: the figures then simply keep C0, C1, ... and their colors."""
+        if not names and not colors:
             return {}
         try:
             from . import report_figs
@@ -1073,25 +1196,44 @@ def _register_routes(app):
                 with db() as con:
                     j = one(con, "SELECT log FROM jobs WHERE id=?", (run["job_id"],))
                 job_log = j["log"] if j else None
-            return report_figs.figures(run, names, job_log)
+            return report_figs.figures(run, names, colors, view, job_log)
         except Exception:
-            app.logger.exception("report figures with cluster names failed for run %s", run.get("id"))
-            return {"skipped": ["ksel", "pairs", "pies"]}
+            app.logger.exception("report figures with cluster names/colors failed for run %s", run.get("id"))
+            return {"skipped": ["ksel", "pairs", "pies", "sankey"]}
 
-    @app.post("/api/cluster/<int:run_id>/names")
-    def api_cluster_name(run_id):
-        """Set (or, with an empty name, clear) the friendly name of cluster C<cluster> at one K."""
-        run = _run_or_404(run_id)
-        d = request.get_json(silent=True) or {}
+    def _view_from_request(run, d):
+        """Which report page made the request (its K), so the figures sent back fit that page."""
+        try:
+            vk = int(d.get("view_k") or 0)
+        except (TypeError, ValueError):
+            vk = 0
+        from . import report_views as RV
+        if vk and vk != int(run["final_k"] or 0) and RV.chosen_ready(run, vk):
+            return _report_view(run, vk)
+        return _report_view(run)
+
+    def _k_cluster(d):
         try:
             k, cl = int(d.get("k")), int(d.get("cluster"))
         except (TypeError, ValueError):
-            return jsonify({"error": "k and cluster must be numbers"}), 400
+            return None, None, (jsonify({"error": "k and cluster must be numbers"}), 400)
         if not (1 <= k <= 100 and 0 <= cl < k):
-            return jsonify({"error": "no such cluster"}), 400
-        name = " ".join(str(d.get("name") or "").split())[:60]
+            return None, None, (jsonify({"error": "no such cluster"}), 400)
+        return k, cl, None
+
+    @app.post("/api/cluster/<int:run_id>/names")
+    def api_cluster_name(run_id):
+        """Set (or, with an empty name, clear) the friendly name of cluster C<cluster> at one K. A name may
+        have several lines: a line break or a typed \\n starts a new line (report_views.clean_name)."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        d = request.get_json(silent=True) or {}
+        k, cl, err = _k_cluster(d)
+        if err:
+            return err
+        name = RV.clean_name(d.get("name"))
         with db() as con, tx(con):
-            if name:
+            if name.strip():
                 con.execute("""INSERT INTO cluster_names(run_id, k, cluster, name, updated_by, updated_at)
                                VALUES (?,?,?,?,?,?)
                                ON CONFLICT(run_id, k, cluster) DO UPDATE SET name=excluded.name,
@@ -1099,8 +1241,55 @@ def _register_routes(app):
                             (run_id, k, cl, name, current_user.username, now()))
             else:
                 con.execute("DELETE FROM cluster_names WHERE run_id=? AND k=? AND cluster=?", (run_id, k, cl))
-        names = _cluster_names(run_id)
-        return jsonify({"ok": True, "names": names, "figs": _named_figures(run, names)})
+        names, colors = _cluster_names(run_id), RV.run_colors(run_id)
+        return jsonify({"ok": True, "names": names, "colors": colors,
+                        "figs": _named_figures(run, names, colors, _view_from_request(run, d))})
+
+    @app.post("/api/cluster/<int:run_id>/colors")
+    def api_cluster_colors(run_id):
+        """Set the color of cluster C<cluster> at one K ({"k", "cluster", "color": "#RRGGBB" or "" to go back
+        to the default}), or with {"k", "reset": true} put every cluster of that K back to the defaults."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        d = request.get_json(silent=True) or {}
+        if d.get("reset"):
+            try:
+                k = int(d.get("k"))
+            except (TypeError, ValueError):
+                return jsonify({"error": "k must be a number"}), 400
+            with db() as con, tx(con):
+                con.execute("DELETE FROM cluster_colors WHERE run_id=? AND k=?", (run_id, k))
+        else:
+            k, cl, err = _k_cluster(d)
+            if err:
+                return err
+            raw = str(d.get("color") or "").strip()
+            color = RV.clean_color(raw)
+            if raw and not color:
+                return jsonify({"error": "a color is written #RRGGBB"}), 400
+            with db() as con, tx(con):
+                if color:
+                    con.execute("""INSERT INTO cluster_colors(run_id, k, cluster, color, updated_by, updated_at)
+                                   VALUES (?,?,?,?,?,?)
+                                   ON CONFLICT(run_id, k, cluster) DO UPDATE SET color=excluded.color,
+                                   updated_by=excluded.updated_by, updated_at=excluded.updated_at""",
+                                (run_id, k, cl, color, current_user.username, now()))
+                else:
+                    con.execute("DELETE FROM cluster_colors WHERE run_id=? AND k=? AND cluster=?", (run_id, k, cl))
+        names, colors = _cluster_names(run_id), RV.run_colors(run_id)
+        return jsonify({"ok": True, "names": names, "colors": colors,
+                        "figs": _named_figures(run, names, colors, _view_from_request(run, d))})
+
+    @app.get("/api/cluster/<int:run_id>/explore")
+    def api_cluster_explore(run_id):
+        """Every event's features and its cluster at every K: lets the report's Explore-other-K 3D plot
+        use any X/Y/Z feature and show each point's source file/row (fetched when that tab is opened)."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        try:
+            return jsonify(RV.explore_payload(RV.load_sweep(run)))
+        except RV.SweepUnavailable as e:
+            return jsonify({"error": str(e)}), 409
 
     @app.get("/cluster/<int:run_id>/download.zip")
     def cluster_zip(run_id):

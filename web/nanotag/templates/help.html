@@ -23,6 +23,8 @@
     <tr><td>Choose channels / roles</td><td>In the Tagger (left panel), or the Recordings tab of the experiment (defaults: electrical 0, optical 2, opt-ref 3)</td></tr>
     <tr><td>Run the neural network</td><td>Experiment → <b>🧠 Run neural network</b> (pick the set with the windows, then Run). The result is a new annotation set.</td></tr>
     <tr><td>Run clustering / see the report</td><td>Experiment → <b>📊 Run clustering</b> → Results → <b>📈 HTML report</b></td></tr>
+    <tr><td>Name clusters in a report, give them colors</td><td>In the report's K Breakdown table: <b>✎</b> names a cluster (type <code>\n</code> for a new line), <b>✎²</b> sets its second line; <b>🎨 Reassign colors</b> above the table. Other K values: the same tools in <b>Explore other K</b>.</td></tr>
+    <tr><td>A report at another K than the recommended one</td><td>Report → <b>Explore other K</b> → pick the K → <b>📄 Full report at K = n</b> (with its own ZIP and labels CSV)</td></tr>
     <tr><td>Download CSV / XLSX / NN <code>__predicted.xlsx</code></td><td>Experiment → <b>⬇ Export</b> tab (also in the Tagger: “Export this recording”)</td></tr>
     <tr><td>Watch progress of uploads, NN, clustering</td><td><a href="{{ url_for('jobs_page') }}">⏱ Jobs</a>, or the experiment's Jobs tab</td></tr>
     <tr><td>Stop a job started by mistake (e.g. a second clustering run)</td><td><b>⏹ Stop</b> on its row in <a href="{{ url_for('jobs_page') }}">⏱ Jobs</a>, the experiment's Jobs tab or the clustering results; queued jobs: <b>Cancel</b>. Partial results are removed.</td></tr>

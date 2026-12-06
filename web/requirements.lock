@@ -17,3 +17,6 @@ zarr==3.4.0
 numcodecs==0.17.0
 gunicorn==26.2.0
 requests==2.34.2
+Flask-Compress==1.26
+Brotli==1.2.1
+backports.zstd==1.8.1 ; python_version < "3.14"

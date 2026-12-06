@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from .config import cfg
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS users (
@@ -246,7 +246,19 @@ def migrate(con=None):
                                updated_at REAL,
                                PRIMARY KEY (run_id, k, cluster))""")
             con.execute("PRAGMA user_version=3")
-        # future migrations: if v < 4: ...
+        if v < 4:
+            # v4: colors given to clusters in a clustering report ("#1F4FE0"), per K like the names.
+            # A new table only; no existing table changes, so older releases simply ignore it.
+            con.execute("""CREATE TABLE IF NOT EXISTS cluster_colors (
+                               run_id     INTEGER NOT NULL REFERENCES cluster_runs(id) ON DELETE CASCADE,
+                               k          INTEGER NOT NULL,
+                               cluster    INTEGER NOT NULL,
+                               color      TEXT NOT NULL,
+                               updated_by TEXT,
+                               updated_at REAL,
+                               PRIMARY KEY (run_id, k, cluster))""")
+            con.execute("PRAGMA user_version=4")
+        # future migrations: if v < 5: ...
         return con.execute("PRAGMA user_version").fetchone()[0]
     finally:
         if own:

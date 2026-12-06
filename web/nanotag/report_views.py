@@ -1,0 +1,544 @@
+"""A clustering run's results at ANY K of its GMM sweep, for the report pages.
+
+clustering.py fits a GMM at every K = 1 .. max K (the "sweep") and keeps the clusters of every K, but a
+run only saves to disk the clusters of the recommended Final K. This module gets the clusters of every K
+back without clustering again, and uses them for:
+
+  * the "Explore other K" tab: X/Y/Z axis choices and point details for any K (explore_payload);
+  * the Sankey plot drawn again in custom cluster colors (report_figs);
+  * a full report, with its downloads, at a K the user chooses (build_chosen).
+
+Where the clusters of every K come from ("the sweep"):
+  * runs made by NanoTag 0.1.16 or later save them when they run (nanotag_sweep.npz, written by
+    jobs.job_cluster from the run's own results);
+  * for older runs, the sweep is fitted again exactly as clustering.py did it (same preprocessing,
+    same seeds) from the events the run saved (pooled_cluster_labels.csv). The result is accepted only
+    if it reproduces the run's own clusters event by event at the Final K and the cluster sizes at every
+    K (k_breakdown.csv); then it is saved to nanotag_sweep.npz so this happens once per run.
+
+Nothing here changes the run's own files, its labels in the database or clustering.py.
+Cluster colors: clustering.py draws every figure from its module-level PALETTE (cluster c = PALETTE[c]),
+so a figure is drawn in custom colors by swapping that list while the figure is drawn (vendor_palette),
+under LOCK.
+"""
+import fcntl
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .config import cfg
+from .db import db, jload, one, rows
+
+log = logging.getLogger("nanotag.report_views")
+
+SWEEP_FILE = "nanotag_sweep.npz"
+CHOSEN_PREFIX = "chosen_K"
+REFIT_MAX_EVENTS = 100000        # above this the sweep of an old run is not fitted again inside a web request
+LOCK = threading.RLock()        # clustering.py module state (PALETTE, patched figure functions) is shared
+MAX_LINES, MAX_LINE = 4, 60     # cluster names: lines (\n) and characters per line
+COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_sweeps = {}                    # (run id, out_dir, pooled stamp, sweep stamp) -> Sweep
+
+
+class SweepUnavailable(Exception):
+    """The clusters of every K cannot be recovered for this run (the reason is the message)."""
+
+
+# ------------------------------------------------------------------ names and colors
+def clean_name(raw):
+    """A cluster name as stored: up to MAX_LINES lines (a typed \\n starts a new line), each line's
+    spaces collapsed and cut to MAX_LINE characters, trailing empty lines dropped. The first line may
+    be empty when only a second line is given."""
+    s = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").replace("\\n", "\n")
+    lines = [" ".join(x.split())[:MAX_LINE] for x in s.split("\n")][:MAX_LINES]
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
+
+
+def display_name(c, name):
+    """'C0' + name -> 'C0 (Full)\\nNarrow' (first line in brackets, further lines below)."""
+    lines = str(name or "").split("\n")
+    head = f"C{int(c)}" + (f" ({lines[0]})" if lines[0] else "")
+    return "\n".join([head] + [x for x in lines[1:] if x])
+
+
+def clean_color(raw):
+    s = str(raw or "").strip()
+    return s.upper() if COLOR_RE.match(s) else None
+
+
+def palette(CL, colors_k):
+    """clustering.py's PALETTE with cluster c drawn in colors_k[c]. Every other position keeps its default
+    color, unless a cluster was given that color: then it takes the first default color no cluster uses
+    (so two clusters never share a color by accident). report_names.js works the colors out the same way."""
+    return palette_from(list(CL.PALETTE), colors_k)
+
+
+def palette_from(base, colors_k):
+    custom = {int(c): clean_color(v) for c, v in (colors_k or {}).items() if clean_color(v)}
+    if not custom:
+        return list(base)
+    n = len(base)
+    pal = [None] * n
+    for i, v in custom.items():
+        if 0 <= i < n:
+            pal[i] = v
+    taken = {v.upper() for v in pal if v}
+    for i in range(n):
+        if pal[i] is None and base[i].upper() not in taken:
+            pal[i] = base[i]
+            taken.add(base[i].upper())
+    spare = [b for b in base if b.upper() not in taken]
+    for i in range(n):
+        if pal[i] is None:
+            pal[i] = spare.pop(0) if spare else base[i]
+    return pal
+
+
+@contextmanager
+def vendor_palette(CL, pal):
+    """Draw clustering.py figures with `pal` as its PALETTE (restored afterwards)."""
+    with LOCK:
+        old = CL.PALETTE
+        CL.PALETTE = list(pal) if pal else old
+        try:
+            yield
+        finally:
+            CL.PALETTE = old
+
+
+def run_names(run_id):
+    """{"<K>": {"<cluster>": "name"}}"""
+    out = {}
+    with db() as con:
+        for r in rows(con, "SELECT k, cluster, name FROM cluster_names WHERE run_id=? ORDER BY k, cluster", (run_id,)):
+            out.setdefault(str(r["k"]), {})[str(r["cluster"])] = r["name"]
+    return out
+
+
+def run_colors(run_id):
+    """{"<K>": {"<cluster>": "#RRGGBB"}}"""
+    out = {}
+    with db() as con:
+        for r in rows(con, "SELECT k, cluster, color FROM cluster_colors WHERE run_id=? ORDER BY k, cluster",
+                      (run_id,)):
+            out.setdefault(str(r["k"]), {})[str(r["cluster"])] = r["color"]
+    return out
+
+
+# ------------------------------------------------------------------ the sweep
+class Sweep:
+    """Events, features and the clusters of every K of one run."""
+
+    def __init__(self, run, pooled, features, ks, labels_by_k, bic, aic, k_bic, final_k):
+        self.run = run
+        self.out_dir = Path(run["out_dir"])
+        self.pooled = pooled
+        self.features = list(features)
+        self.X_raw = pooled[self.features].astype(float).reset_index(drop=True)
+        self.ks = list(ks)
+        self.labels_by_k = labels_by_k
+        self.bic, self.aic = bic, aic
+        self.k_bic, self.final_k = int(k_bic), int(final_k)
+
+    def counts(self, k):
+        return np.bincount(self.labels_by_k[k], minlength=k).tolist()
+
+
+def save_sweep(out_dir, R):
+    """Called by the clustering job: keep the clusters of every K (and the BIC / AIC curves)."""
+    ks = sorted(int(k) for k in R["labels_by_k"])
+    labels = np.vstack([np.asarray(R["labels_by_k"][k], dtype=np.int16) for k in ks])
+    _write_npz(Path(out_dir) / SWEEP_FILE, ks=np.asarray(ks, dtype=np.int16), labels=labels,
+               bic=np.asarray([float(R["bic"][k]) for k in ks]), aic=np.asarray([float(R["aic"][k]) for k in ks]),
+               k_bic=np.int16(R["k_bic"]), final_k=np.int16(R["K"]), source=np.str_("run"))
+
+
+def _write_npz(path, **arrays):
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    with open(tmp, "wb") as f:
+        np.savez_compressed(f, **arrays)
+    os.replace(tmp, path)
+
+
+def _stamp(p):
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def load_sweep(run, allow_refit=True):
+    """The run's Sweep. Raises SweepUnavailable with a plain reason when it cannot be had."""
+    out_dir = Path(run.get("out_dir") or "")
+    pooled_p, kb_p, sw_p = out_dir / "pooled_cluster_labels.csv", out_dir / "k_breakdown.csv", out_dir / SWEEP_FILE
+    if not (pooled_p.exists() and kb_p.exists()):
+        raise SweepUnavailable("the run's saved results (pooled_cluster_labels.csv, k_breakdown.csv) are missing")
+    key = (int(run["id"]), str(out_dir), _stamp(pooled_p), _stamp(sw_p))
+    with LOCK:
+        if key in _sweeps:
+            return _sweeps[key]
+        pooled = pd.read_csv(pooled_p)
+        features = [c for c in pooled.columns if c not in ("source_file", "source_row", "cluster")]
+        kb = pd.read_csv(kb_p)
+        counts = {int(k): [int(n) for n in g.sort_values("_c")["N"]]
+                  for k, g in kb.assign(_c=kb["Cluster"].astype(str).str[1:].astype(int)).groupby("K")}
+        final = pooled["cluster"].to_numpy(dtype=int)
+        final_k = int(run.get("final_k") or (final.max() + 1))
+        k_bic = int(run.get("k_bic") or final_k)
+        sw = None
+        if sw_p.exists():
+            try:
+                z = np.load(sw_p)
+                ks = [int(k) for k in z["ks"]]
+                lab = {k: z["labels"][i].astype(int) for i, k in enumerate(ks)}
+                sw = Sweep(run, pooled, features, ks, lab, dict(zip(ks, map(float, z["bic"]))),
+                           dict(zip(ks, map(float, z["aic"]))), int(z["k_bic"]), int(z["final_k"]))
+                _check(sw, final, counts)
+            except SweepUnavailable as e:
+                log.warning("run %s: saved sweep does not match the run (%s); fitting it again", run["id"], e)
+                sw = None
+            except Exception as e:      # noqa: BLE001
+                log.warning("run %s: saved sweep unreadable (%s); fitting it again", run["id"], e)
+                sw = None
+        if sw is None:
+            if not allow_refit:
+                raise SweepUnavailable("the clusters at the other K values have not been recovered yet")
+            sw = _refit(run, pooled, features, counts, final, final_k, k_bic)
+            try:
+                _write_npz(sw_p, ks=np.asarray(sw.ks, dtype=np.int16),
+                           labels=np.vstack([sw.labels_by_k[k].astype(np.int16) for k in sw.ks]),
+                           bic=np.asarray([sw.bic[k] for k in sw.ks]), aic=np.asarray([sw.aic[k] for k in sw.ks]),
+                           k_bic=np.int16(sw.k_bic), final_k=np.int16(sw.final_k), source=np.str_("refit"))
+                key = (int(run["id"]), str(out_dir), _stamp(pooled_p), _stamp(sw_p))
+            except OSError as e:
+                log.warning("run %s: could not save the sweep: %s", run["id"], e)
+        _sweeps[key] = sw
+        while len(_sweeps) > 8:
+            _sweeps.pop(next(iter(_sweeps)))
+        return sw
+
+
+def _check(sw, final, counts):
+    if len(final) != len(sw.X_raw) or any(len(v) != len(final) for v in sw.labels_by_k.values()):
+        raise SweepUnavailable("number of events differs")
+    if sorted(counts) != sw.ks:
+        raise SweepUnavailable(f"K values differ ({sorted(counts)} vs {sw.ks})")
+    if sw.final_k not in sw.labels_by_k or not np.array_equal(sw.labels_by_k[sw.final_k], final):
+        raise SweepUnavailable("the Final K clusters differ")
+    for k in sw.ks:
+        if sw.counts(k) != counts[k]:
+            raise SweepUnavailable(f"cluster sizes at K={k} differ")
+
+
+def _refit(run, pooled, features, counts, final, final_k, k_bic):
+    """Fit the sweep again exactly as clustering.py's _run_clustering_once does (preprocessing, seeds,
+    n_init, size-ordered cluster numbers) and accept it only if it reproduces the run."""
+    from . import vendor
+    CL = vendor.clustering()
+    if len(pooled) > REFIT_MAX_EVENTS:
+        raise SweepUnavailable(f"the run has {len(pooled)} events; recovering the other K values is limited to "
+                               f"{REFIT_MAX_EVENTS} events")
+    combined = pooled[["source_file", "source_row"] + features].copy()
+    combined["_file_order"] = 0
+    _, _, Xs, feats = CL.preprocess_combined(combined, list(features), True, None)
+    if list(feats) != list(features) or len(Xs) != len(pooled):
+        raise SweepUnavailable("the run's saved events cannot be prepared the way clustering.py did")
+    ks = sorted(counts)
+    bic, aic, lab = {}, {}, {}
+    t0 = time.time()
+    for k in ks:
+        g = CL.fit_gmm(Xs, k, 42 + k, 15)
+        bic[k], aic[k] = float(g.bic(Xs)), float(g.aic(Xs))
+        raw = g.predict(Xs)
+        order = sorted(np.unique(raw), key=lambda c: -(raw == c).sum())
+        remap = {old: new for new, old in enumerate(order)}
+        lab[k] = np.array([remap[x] for x in raw], dtype=int)
+    sw = Sweep(run, pooled, features, ks, lab, bic, aic, k_bic, final_k)
+    _check(sw, final, counts)
+    if min(bic, key=bic.get) != k_bic:
+        raise SweepUnavailable("the BIC curve does not reproduce the run's lowest-BIC K")
+    log.info("run %s: sweep K=%s..%s recovered in %.1f s", run["id"], ks[0], ks[-1], time.time() - t0)
+    return sw
+
+
+# ------------------------------------------------------------------ results at one K
+def r_at_k(sw, k, file_info=None):
+    """clustering.py's result dict R as if `k` were the final K (same fields as _run_clustering_once)."""
+    from . import vendor
+    CL = vendor.clustering()
+    k = int(k)
+    labels = sw.labels_by_k[k]
+    X_raw, features = sw.X_raw, sw.features
+    labeled = sw.pooled[["source_file", "source_row"]].copy()
+    for f in features:
+        labeled[f] = X_raw[f].values
+    labeled["cluster"] = labels
+    srows = []
+    for c in range(k):
+        m = labels == c
+        row = {"Cluster": c, "N": int(m.sum()), "Pct": round(100.0 * float(m.mean()), 2)}
+        for f in features:
+            v = X_raw.loc[m, f].to_numpy(dtype=float)
+            row[f + "_mean"] = float(np.mean(v)) if len(v) else float("nan")
+            row[f + "_std"] = float(np.std(v, ddof=0)) if len(v) else float("nan")
+            row[f + "_median"] = float(np.median(v)) if len(v) else float("nan")
+        srows.append(row)
+    per_file = labeled.groupby(["source_file", "cluster"], dropna=False).size().rename("N").reset_index()
+    totals = labeled.groupby("source_file").size().rename("file_total")
+    per_file = per_file.join(totals, on="source_file")
+    per_file["Pct_in_file"] = 100.0 * per_file["N"] / per_file["file_total"]
+    lrt_p = sw.out_dir / "bootstrap_lrt.csv"
+    try:
+        lrt = pd.read_csv(lrt_p)
+    except Exception:           # noqa: BLE001 (empty when the sweep stopped at K=1)
+        lrt = pd.DataFrame([])
+    if file_info is None:
+        file_info = [{"path": str(f)} for f in pd.unique(sw.pooled["source_file"].astype(str))]
+    return {
+        "X_raw": X_raw, "features": features, "labels": labels, "labels_by_k": sw.labels_by_k,
+        "labeled": labeled, "bic": sw.bic, "aic": sw.aic, "k_bic": sw.k_bic, "K": k, "max_k": max(sw.ks),
+        "summary": pd.DataFrame(srows), "per_file": per_file, "lrt": lrt, "file_info": file_info,
+        "k_breakdown": CL.build_k_breakdown(sw.labels_by_k, sw.k_bic, k),
+    }
+
+
+# ------------------------------------------------------------------ chosen-K wording in figures
+def patch_kselection(fig, k, final_k):
+    """K Selection figure of a report at a chosen K: say 'Chosen K' and which K the LRT recommended."""
+    try:
+        if getattr(fig, "_suptitle", None) is not None:
+            fig._suptitle.set_text(f"Chosen K = {k}  ·  the sequential bootstrap LRT recommended K = {final_k}")
+            fig._suptitle.set_color("#111827")
+        for ax in fig.axes:
+            leg = ax.get_legend()
+            if leg is not None:
+                for t in leg.get_texts():
+                    if t.get_text() == f"Final K = {k}":
+                        t.set_text(f"Chosen K = {k}")
+    except Exception as e:      # noqa: BLE001 (wording only; never stop a figure over it)
+        log.warning("K Selection wording for chosen K failed: %s", e)
+    return fig
+
+
+def patch_sankey(fig, k, final_k):
+    try:
+        for ax in fig.axes:
+            for t in ax.texts:
+                s = t.get_text()
+                if s == f"K={k}  (final)":
+                    t.set_text(f"K={k}  (chosen)")
+                elif s == f"K={final_k}":
+                    t.set_text(f"K={final_k}  (recommended)")
+    except Exception as e:      # noqa: BLE001
+        log.warning("Sankey wording for chosen K failed: %s", e)
+    return fig
+
+
+# ------------------------------------------------------------------ report at a chosen K
+def chosen_dir(run, k):
+    return Path(run["out_dir"]) / f"{CHOSEN_PREFIX}{int(k)}"
+
+
+def chosen_ready(run, k):
+    d = chosen_dir(run, k)
+    return (d / "cluster_report.html").exists() and (d / "nanotag_chosen.json").exists()
+
+
+def chosen_list(run):
+    """K values with a ready report at a chosen K."""
+    d = Path(run.get("out_dir") or "")
+    if not d.is_dir():
+        return []
+    out = []
+    for p in d.glob(f"{CHOSEN_PREFIX}*"):
+        m = re.fullmatch(rf"{CHOSEN_PREFIX}(\d+)", p.name)
+        if m and (p / "cluster_report.html").exists() and (p / "nanotag_chosen.json").exists():
+            out.append(int(m.group(1)))
+    return sorted(out)
+
+
+@contextmanager
+def _file_lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def build_chosen(run, k):
+    """Write the report and the result files of the run at K = k (k must be a K of the sweep and not the
+    Final K) into <run>/chosen_K<k>/, unless they are already there. Returns that folder."""
+    k = int(k)
+    d = chosen_dir(run, k)
+    with _file_lock(Path(run["out_dir"]) / ".chosen.lock"):
+        if chosen_ready(run, k):
+            return d
+        sw = load_sweep(run)
+        if k not in sw.labels_by_k:
+            raise SweepUnavailable(f"K={k} was not part of this run's sweep (K = {sw.ks[0]} .. {sw.ks[-1]})")
+        tmp = d.with_name(d.name + f".building{os.getpid()}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        try:
+            _write_chosen(run, sw, k, tmp)
+            shutil.rmtree(d, ignore_errors=True)
+            os.replace(tmp, d)
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+    return d
+
+
+def _write_chosen(run, sw, k, out):
+    from . import vendor
+    CL = vendor.clustering()
+    R = r_at_k(sw, k)
+    fk = sw.final_k
+    # the same result files as the run itself (jobs.job_cluster), at K = k
+    R["labeled"].to_csv(out / "pooled_cluster_labels.csv", index=False)
+    R["summary"].to_csv(out / "cluster_summary.csv", index=False)
+    R["per_file"].to_csv(out / "cluster_counts_by_file.csv", index=False)
+    R["lrt"].to_csv(out / "bootstrap_lrt.csv", index=False)
+    R["k_breakdown"].to_csv(out / "k_breakdown.csv", index=False)
+    for source, sub in R["labeled"].groupby("source_file"):
+        stem = os.path.splitext(os.path.basename(str(source)))[0]
+        sub.to_csv(out / f"{stem}_clustered.csv", index=False)
+    try:
+        with pd.ExcelWriter(out / "clustering_results.xlsx", engine="openpyxl") as xw:
+            R["labeled"].to_excel(xw, sheet_name="labels", index=False)
+            R["summary"].to_excel(xw, sheet_name="cluster_summary", index=False)
+            R["per_file"].to_excel(xw, sheet_name="per_file", index=False)
+            R["lrt"].to_excel(xw, sheet_name="LRT", index=False)
+            R["k_breakdown"].to_excel(xw, sheet_name="k_breakdown", index=False)
+    except Exception as e:      # noqa: BLE001
+        log.warning("run %s K=%s: xlsx not written: %s", run["id"], k, e)
+    p = jload(run.get("params_json"), {}) or {}
+    feats = sw.features
+    xyz = (p.get("x") or (feats[0] if len(feats) > 0 else None),
+           p.get("y") or (feats[1] if len(feats) > 1 else None),
+           p.get("z") or (feats[2] if len(feats) > 2 else None))
+    with LOCK:
+        f_ksel, f_sankey = CL.fig_kselection, CL.fig_cluster_sankey
+        CL.fig_kselection = lambda R_, names=None: patch_kselection(f_ksel(R_, names=names), k, fk)
+        CL.fig_cluster_sankey = lambda R_, *a, **kw: patch_sankey(f_sankey(R_, *a, **kw), k, fk)
+        try:
+            CL.build_html_report(R, *xyz, {}, str(out / "cluster_report.html"),
+                                 run_meta={"sample_name": run["name"]}, names={})
+        finally:
+            CL.fig_kselection, CL.fig_cluster_sankey = f_ksel, f_sankey
+    html_p = out / "cluster_report.html"
+    html_p.write_text(chosen_wording(html_p.read_text(encoding="utf-8"), k, fk, sw.k_bic), encoding="utf-8")
+    (out / "nanotag_chosen.json").write_text(json.dumps({
+        "run_id": run["id"], "k": k, "recommended_k": fk, "k_bic": sw.k_bic, "built_at": time.time(),
+        "nanotag_version": cfg().VERSION}))
+
+
+def chosen_wording(doc, k, fk, k_bic):
+    """The text of clustering.py's report says 'Final K' / 'recommended' for the K the report is drawn
+    at; in a report at a chosen K that K is the user's choice, so say so (and name the recommended K)."""
+    rep = [
+        (f"Final K = {k} (BIC-best K = {k_bic})",
+         f"Chosen K = {k} (the sequential bootstrap LRT recommended K = {fk}; BIC-best K = {k_bic})"),
+        ("<h1>Real Data Cluster Viewer — Report</h1>",
+         f"<h1>Real Data Cluster Viewer — Report at chosen K = {k}</h1>"),
+        (f"Recommended final K = {k} — statistically significant (sequential bootstrap LRT)",
+         f"Chosen K = {k} (the sequential bootstrap LRT recommended K = {fk})"),
+        (f"<th class='final'>K={k} (recommended)</th>", f"<th class='final'>K={k} (chosen)</th>"),
+        (f"<option value=\"{k}\" selected>{k} (recommended)</option>",
+         f"<option value=\"{k}\" selected>{k} (chosen)</option>"),
+        (f"<option value=\"{fk}\">{fk}</option>", f"<option value=\"{fk}\">{fk} (recommended)</option>"),
+        (f"The Report tab above always reflects the recommended Final K = {k}",
+         f"The Report tab above reflects your chosen K = {k} (the recommended Final K is {fk}"),
+        ("(chosen by the sequential\n        bootstrap LRT) — that does not change here.",
+         "by the sequential\n        bootstrap LRT) — that does not change here."),
+    ]
+    for a, b in rep:
+        if a in doc:
+            doc = doc.replace(a, b, 1)
+        else:
+            log.info("chosen-K wording: text not found: %r", a[:60])
+    # K Breakdown header of the recommended K
+    doc = re.sub(rf"<th class='(bic|)'>K={fk}( \(lowest BIC\))?</th>",
+                 lambda m: f"<th class='{m.group(1)}'>K={fk} (recommended{', lowest BIC' if m.group(2) else ''})</th>",
+                 doc, count=1)
+    return doc
+
+
+def chosen_labels_frame(run, sw, k):
+    """labels.csv at K = k: the same columns as the run's labels.csv (annotation_set, file_name, event_id,
+    db_event_id, cluster), matched to the events through the input files the run was made from."""
+    out_dir = Path(run["out_dir"])
+    in_dir = out_dir / "inputs"
+    set_ids = jload(run.get("set_ids_json"), []) or []
+    with db() as con:
+        sets = {s["id"]: s for s in rows(con, f"SELECT id, name, experiment_id FROM annotation_sets WHERE id IN "
+                                              f"({','.join('?' * len(set_ids)) or 'NULL'})", tuple(set_ids))}
+        exp = one(con, "SELECT name FROM experiments WHERE id=?", (run["experiment_id"],)) or {"name": ""}
+        known = {(r["set_id"], r["file_name"], int(r["event_no"])): r["id"] for r in rows(con, """
+            SELECT e.id, e.set_id, e.event_no, r.file_name FROM cluster_labels l
+            JOIN events e ON e.id=l.event_id JOIN recordings r ON r.id=e.recording_id WHERE l.run_id=?""",
+            (run["id"],)) if r["event_no"] is not None}
+    from .jobs import _slug
+    prefixes = [(f"{_slug(exp['name'])}__{_slug(sets[s]['name'])}__", s) for s in set_ids if s in sets]
+    inputs = {}
+    lab = sw.labels_by_k[int(k)]
+    out = []
+    for i, r in enumerate(sw.pooled[["source_file", "source_row"]].itertuples(index=False)):
+        fname = os.path.basename(str(r.source_file))
+        if fname not in inputs:
+            try:
+                inputs[fname] = pd.read_csv(in_dir / fname, usecols=["event_id", "file_name"])
+            except Exception:   # noqa: BLE001
+                inputs[fname] = None
+        df = inputs[fname]
+        sid = next((s for p, s in prefixes if fname.startswith(p)), set_ids[0] if len(set_ids) == 1 else None)
+        ev_no, file_name = None, None
+        j = int(r.source_row) - 2
+        if df is not None and 0 <= j < len(df):
+            ev_no = df.iloc[j]["event_id"]
+            file_name = df.iloc[j]["file_name"]
+        ev_no = int(ev_no) if ev_no is not None and pd.notna(ev_no) else None
+        out.append({"annotation_set": sets[sid]["name"] if sid in sets else "", "file_name": file_name,
+                    "event_id": ev_no, "db_event_id": known.get((sid, file_name, ev_no)),
+                    "cluster": f"C{int(lab[i])}"})
+    df = pd.DataFrame(out, columns=["annotation_set", "file_name", "event_id", "db_event_id", "cluster"])
+    df["event_id"] = df["event_id"].astype("Int64")
+    df["db_event_id"] = df["db_event_id"].astype("Int64")
+    return df.sort_values(["annotation_set", "file_name", "event_id"], kind="stable").reset_index(drop=True)
+
+
+# ------------------------------------------------------------------ Explore other K: data for the 3D plot
+def explore_payload(sw):
+    """What the report page needs to redraw the Explore-other-K 3D plot on any X/Y/Z feature and to show
+    each point's source file/row: the features of every event and its cluster at every K."""
+    from . import vendor
+    CL = vendor.clustering()
+    src = sw.pooled["source_file"].astype(str).map(os.path.basename)
+    files = list(pd.unique(src))
+    idx = {f: i for i, f in enumerate(files)}
+    return {
+        "features": sw.features,
+        "feature_labels": {f: CL._feature_label(f) for f in sw.features},
+        "X": {f: [None if not np.isfinite(v) else round(float(v), 6) for v in sw.X_raw[f].to_numpy(dtype=float)]
+              for f in sw.features},
+        "labels": {str(k): sw.labels_by_k[k].tolist() for k in sw.ks},
+        "files": files,
+        "file_of": [idx[f] for f in src],
+        "row": sw.pooled["source_row"].astype(int).tolist(),
+        "duration_range": ([0, float(sw.X_raw["duration"].max()) + 5.0] if "duration" in sw.features else None),
+    }

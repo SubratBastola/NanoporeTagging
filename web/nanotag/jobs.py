@@ -486,6 +486,11 @@ def job_cluster(params, ctx, job):
             hist_df.to_excel(xw, sheet_name="removed_clusters", index=False)
     except Exception as e:
         ctx.log(f"xlsx write failed (CSV outputs are complete): {e}")
+    try:        # the clusters at every K of the sweep, for the report's other-K views (report_views.py)
+        from .report_views import save_sweep
+        save_sweep(out_dir, R)
+    except Exception as e:      # noqa: BLE001 (the report pages fit them again if this file is missing)
+        ctx.log(f"saving the clusters of every K failed (the report recovers them when needed): {e}")
     feats = list(R["features"])
     xyz = (p.get("x") or (feats[0] if len(feats) > 0 else None),
            p.get("y") or (feats[1] if len(feats) > 1 else None),

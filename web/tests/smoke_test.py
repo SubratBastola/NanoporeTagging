@@ -434,7 +434,11 @@ def run_checks(tmp):
     for kind in ("ksel", "pairs"):
         assert figs[kind].startswith("iVBOR") and figs[kind] not in disk, kind
     rep3 = s.get(f"{BASE}/cluster/{run_id}/report").text
-    assert figs["pairs"] in rep3 and f'"final_k": {fk}' in rep3 and rep3.startswith(disk[:disk.rfind("</body>")])
+    # the page is the file as written, except that it loads the server's (cached) copy of plotly.js (0.1.16)
+    shared = re.sub(r"<script>/\*\*\s*\n\* plotly\.js v(\d+\.\d+\.\d+)\n.*?</script>",
+                    lambda m: f'<script src="/report-assets/plotly-{m.group(1)}.min.js"></script>', disk, count=1, flags=re.S)
+    assert shared != disk and len(shared) < len(disk) - 4_000_000
+    assert figs["pairs"] in rep3 and f'"final_k": {fk}' in rep3 and rep3.startswith(shared[:shared.rfind("</body>")])
     figs = ok(s.post(f"{BASE}/api/cluster/{run_id}/names", json={"k": fk, "cluster": 0, "name": ""}), "clear").json()["figs"]
     assert "ksel" not in figs and "pairs" not in figs and (fk == 2 or str(fk) not in figs["pies"])
     print("experiments columns, reports page, cluster names (tables + figures) ok")

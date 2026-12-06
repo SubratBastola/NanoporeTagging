@@ -24,6 +24,12 @@ background jobs, and clustering produces the same outputs and HTML report as `cl
 Tested on Ubuntu 24.04 (the ANIServer kernel 6.8 is 24.04). The server needs internet access during
 install for apt and pip.
 
+**Slow connections.** Pages, data and scripts are sent gzip-compressed (Flask-Compress, level 4), so
+the 4.8 MB plotting library comes down as about 1.5 MB and is then kept by the browser. A clustering
+report loads that same library instead of the copy inside the report file (when the versions match),
+so opening a report over the VPN transfers well under 1 MB instead of over 5 MB. ABF, NPZ, ZIP and
+Zarr files are not compressed again.
+
 **Network model.** The web port is **3389** by default and is open to **all IP addresses**. Over the
 VPN only SSH (22) and RDP (3389) reach the lab machine and IT will not open other ports, so NanoTag
 takes over the RDP port and SSH stays for administration. That is safe here because the university
@@ -49,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.15.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.16.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.15.tar.gz
-cd nanotag-0.1.15
+tar xzf nanotag-0.1.16.tar.gz
+cd nanotag-0.1.16
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -275,15 +281,33 @@ A run started by mistake can be stopped: **⏹ Stop** on its row (Clustering res
 
 Outputs:
 
-- the interactive **HTML report**. In its K Breakdown table, the small ✎ next to a cluster gives it a
-  friendly name, shown in parentheses — `C0 (Full)`, `C1 (Partial 1)` — for everyone who opens the
-  report from NanoTag (Enter saves, Esc cancels, an empty name removes it). The names appear in the
-  report's tables, in its plots (K Selection pie, Feature Relationships, both 3D legends, the
-  per-K pies) and therefore in **Save as PDF**. Names belong to one K column: C0 at K=3 is not the
-  same cluster as C0 at K=4. The Sankey plot (it shows no cluster names) and the downloaded files
-  are unchanged; the plots are redrawn from the run's saved files when the report is opened, the
-  clustering is not run again. In the K Selection figure only the pie is redrawn (the BIC curve is
-  kept from the original picture), so the pie shows the names for every report;
+- the interactive **HTML report**. Everything below is shared: everyone who opens the report from
+  NanoTag sees the same names and colors.
+  - **Names.** In the K Breakdown table (and in the Explore other K table), the small ✎ next to a
+    cluster gives it a friendly name, shown in parentheses — `C0 (Full)`, `C1 (Partial 1)` (Enter
+    saves, Esc cancels, an empty name removes it). **✎²** sets a second line, shown under it. A name can
+    have up to 4 lines of 60 characters: typing `\n` in the ✎ box starts a new line (`Full\nNarrow band`
+    sets both lines at once). The names appear in the report's tables, in its plots (K Selection pie,
+    Feature Relationships, both 3D legends, the per-K pies) and therefore in **Save as PDF**. Names
+    belong to one K column: C0 at K=3 is not the same cluster as C0 at K=4.
+  - **Colors.** **🎨 Reassign colors** (above the K Breakdown table for the report's K, next to
+    "Preview K" for any other K) picks each cluster's color from a palette or any color, or resets them.
+    Colors also belong to one K. They are used in the tables (a dot), both 3D plots, the K Selection and
+    per-K pies, Feature Relationships and the Sankey plot, whose colors start at the report's K and follow
+    each cluster's lineage to the other K values.
+  - **Explore other K** has the same tools as the Report tab: X/Y/Z axis choices and point details
+    (file, row, features) in its 3D plot, the ✎ names and the colors. **📄 Full report at K = n** opens
+    the whole report — K Selection, Sankey, K Breakdown, figures, 3D Explorer, Save as PDF — drawn at
+    that K instead of the recommended one, with its own **ZIP** and **labels CSV** (also linked on the
+    run's row). It is made the first time it is opened (a few seconds) and kept with the run. It says
+    "Chosen K" everywhere and names the K the bootstrap LRT recommended; the run itself, its labels and
+    its recommended report are not changed.
+  - Nothing is clustered again for any of this. The plots are redrawn from the run's saved files when
+    the report is opened, with clustering.py's own figure functions (in the K Selection figure only the
+    pie is redrawn, the BIC curve is kept from the original picture). The clusters at the other K values
+    are saved by every run made with 0.1.16 or later; for older runs they are recovered once, by fitting
+    the GMM sweep again with the run's own seeds, and used only if they reproduce the run's clusters
+    exactly. The downloaded files of the run are unchanged;
 - a ZIP with every file the desktop "Save Results" writes;
 - a labels CSV that maps each event to its cluster.
 
@@ -437,7 +461,7 @@ the design review, kept here for a later decision.
    negligible at a 100 Hz bandwidth.
 5. Not yet in the web version: the clustering GUI's interactive Point Inspector (manual exclusions),
    and folder comparison. The HTML report's interactive 3D view and "Explore other K" tab are
-   included, and clusters can be given friendly names in the report's tables and plots.
+   included, clusters can be given friendly names and colors, and a full report can be made at any K.
 
 ## Uninstall
 
