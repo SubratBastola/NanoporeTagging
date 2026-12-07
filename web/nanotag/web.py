@@ -88,6 +88,8 @@ def create_app():
         is_asset = p.startswith("/static/") or "/_dash-component-suites/" in p
         if p.startswith("/report-assets/") and resp.status_code == 200:   # file names carry their version
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif p.startswith("/api/cluster/") and "/previews/" in p and resp.status_code == 200:
+            resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"     # address carries a stamp
         elif is_asset and request.args.get("v") == c.VERSION:
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif is_asset:
@@ -1119,6 +1121,7 @@ def _register_routes(app):
                          "colors": url_for("api_cluster_colors", run_id=rid),
                          "explore": url_for("api_cluster_explore", run_id=rid),
                          "point": url_for("api_cluster_point", run_id=rid),
+                         "previews": url_for("api_cluster_previews", run_id=rid),
                          "zip": (url_for("cluster_k_zip", run_id=rid, k=k) if view["chosen"]
                                  else url_for("cluster_zip", run_id=rid)),
                          "labels": (url_for("cluster_k_labels_csv", run_id=rid, k=k) if view["chosen"]
@@ -1304,6 +1307,33 @@ def _register_routes(app):
             d["viewer"] = (f"/cluster-view/?run={run_id}&k={k}&ev={d['event']['id']}"
                            f"&vk={int(request.args.get('vk') or run['final_k'] or k)}")
         return jsonify(d)
+
+    @app.get("/api/cluster/<int:run_id>/previews")
+    def api_cluster_previews(run_id):
+        """What the report page needs to show every event's preview without asking the server per point
+        (report_views.preview_manifest); the previews themselves come from api_cluster_preview_part."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        if run["status"] != "done":
+            abort(404)
+        try:
+            vk = int(request.args.get("vk") or run["final_k"])
+            return jsonify(RV.preview_manifest(run, vk))
+        except (RV.SweepUnavailable, KeyError) as e:
+            return jsonify({"error": str(e)}), 409
+
+    @app.get("/api/cluster/<int:run_id>/previews/<stamp>/<int:part>")
+    def api_cluster_preview_part(run_id, stamp, part):
+        """One file of cached event previews (gzipped JSON). Its address carries the state of the run's
+        events, so the browser keeps it (see _no_stale); an outdated address answers 404."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        if run["status"] != "done" or not re.fullmatch(r"[0-9a-f]{12}", stamp):
+            abort(404)
+        data = RV.preview_part(run, part, stamp)
+        if data is None:
+            abort(404)
+        return Response(data, mimetype="application/json", headers={"Content-Encoding": "gzip"})
 
     @app.get("/api/cluster/<int:run_id>/explore")
     def api_cluster_explore(run_id):

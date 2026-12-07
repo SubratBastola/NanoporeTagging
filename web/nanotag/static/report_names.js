@@ -11,7 +11,11 @@
 //   * an event panel beside both 3D plots: hovering a point previews its event (the signal around it with
 //     its landmarks, as tagged), clicking keeps it there; the run's feature values, ◀ ▶ through the
 //     cluster's events, and "View in Tagger" (the read-only cluster view, /cluster-view/). With "Show graph"
-//     unticked hovering does nothing and a click shows the details without the graph. Tooltips are short.
+//     unticked hovering does nothing and a click shows the details without the graph. While "Show graph" is
+//     on, the previews of all the run's events are downloaded in the background (and kept by the browser),
+//     so hovering is instant. A point is kept only on a real click: plotly's 3D plots report a "click" as
+//     soon as the button goes down near a point, also when that is the start of a rotation. Tooltips show
+//     the values on the three chosen axes.
 //     "Show radar" adds a radar plot of every feature of the event, as its rank among all the run's events,
 //     with its cluster's median ranks for comparison;
 //   * the 3D plots keep rotating: the print snapshot of the 3D Explorer is drawn from the live plot only
@@ -52,6 +56,9 @@
     '.nt-axes{margin:0 0 10px}.nt-axes label{font-weight:600;margin:0 6px 0 14px}.nt-axes label:first-child{margin-left:0}' +
     '.nt-note{font-size:12.5px;color:#4b5563;margin:4px 0}' +
     '#nt-print-3d{display:none;width:100%;height:auto}' +
+    'h1{font-size:30px !important;margin-bottom:6px !important}' +
+    '.meta.nt-sample{font-size:21px !important;color:#111827 !important;font-weight:600;margin:2px 0 8px !important}' +
+    '.meta.nt-sample b{color:#475569;font-weight:600}' +
     // clustering.py's own CSS shows its print-only snapshot image on screen too (img.report-fig wins over
     // .print-only); the snapshot is only for printing
     '@media screen{#explorer3d-print-img{display:none !important}}' +
@@ -292,11 +299,35 @@
   // ---------------------------------------------------------------- the interactive 3D plots
   // Plots are not changed while a mouse button is held on one of them (in the middle of a rotation);
   // the change is made when the button is released.
-  var pressed = false, pending = false;
+  var pressed = false, pending = false, downAt = null, moved = 0;
   document.addEventListener('pointerdown', function (e) {
-    if (e.target && e.target.closest && e.target.closest('.js-plotly-plot')) pressed = true;
+    if (e.target && e.target.closest && e.target.closest('.js-plotly-plot')) {
+      pressed = true; downAt = [e.clientX, e.clientY]; moved = 0;
+    }
   }, true);
-  function release() { if (pressed) { pressed = false; if (pending) { pending = false; drawPlots(); } } }
+  document.addEventListener('pointermove', function (e) {
+    if (pressed && downAt) moved = Math.max(moved, Math.abs(e.clientX - downAt[0]) + Math.abs(e.clientY - downAt[1]));
+  }, true);
+  function release(e) {
+    if (!pressed) return;
+    pressed = false;
+    if (e && e.type === 'pointerup' && downAt) {
+      moved = Math.max(moved, Math.abs(e.clientX - downAt[0]) + Math.abs(e.clientY - downAt[1]));
+    }
+    var click = moved < 5;
+    downAt = null;
+    // a point is kept only after the button is up again without moving (see the panel's plotly_click)
+    Object.keys(evPanels).forEach(function (k) {
+      var st = evPanels[k], t = st.pendingClick;
+      st.pendingClick = null;
+      if (t && click) setTimeout(function () { pinTo(st, t); }, 0);
+    });
+    if (pending) { pending = false; setTimeout(drawPlots, 0); }
+    Object.keys(evPanels).forEach(function (k) {
+      var st = evPanels[k];
+      if (st.ringLater) { var r = st.ringLater; setTimeout(function () { ring(st, r.t); }, 0); }
+    });
+  }
   document.addEventListener('pointerup', release, true);
   document.addEventListener('pointercancel', release, true);
   window.addEventListener('blur', release);
@@ -330,24 +361,30 @@
     if (changed) window.Plotly.restyle(gd, {name: nm, 'marker.color': col});
     return changed;
   }
-  function shortTips() {
-    var gd = document.getElementById('explorer3d');
-    if (!gd || !gd.data || !window.Plotly) return;
-    if (!gd._ntText) gd._ntText = gd.data.map(function (t) { return Array.isArray(t.text) ? t.text.slice() : null; });
-    var info = traceInfo(gd, function () { return VK; }), tx = [], idx = [];
-    info.forEach(function (t, i) {
-      var orig = gd._ntText[i];
-      if (!orig || t.c == null) return;
-      var pre = esc(head(VK, t.c)) + ' · ';
-      var short = orig.map(function (s) { return pre + String(s).split('<br>')[0]; });
-      if (!Array.isArray(gd.data[i].text) || gd.data[i].text[0] !== short[0]) { tx.push(short); idx.push(i); }
-    });
-    if (idx.length) window.Plotly.restyle(gd, {text: tx}, idx);
+  // tooltips: the values of the point on the three axes shown, nothing else
+  function axisTips(id, xf, yf, zf) {
+    var gd = document.getElementById(id);
+    if (!gd || !gd.data || !window.Plotly || !xf) return;
+    var f = function (n) { return String(n).replace(/[%{}<>]/g, ''); };
+    var tpl = f(xf) + ' %{x:.4g} · ' + f(yf) + ' %{y:.4g} · ' + f(zf) + ' %{z:.4g}<extra></extra>';
+    if (gd.data.every(function (t) { return t.hovertemplate === tpl; })) return;
+    window.Plotly.restyle(gd, {hovertemplate: tpl});
+  }
+  function explorerTips() {
+    var x = document.getElementById('axis-x-select'), y = document.getElementById('axis-y-select'),
+        z = document.getElementById('axis-z-select');
+    var ia = (typeof INITIAL_AXES_3D === 'object' && INITIAL_AXES_3D) || {};
+    axisTips('explorer3d', (x && x.value) || ia.x, (y && y.value) || ia.y, (z && z.value) || ia.z);
+  }
+  function exploreTips() {
+    var x = document.getElementById('nt-ex-x'), y = document.getElementById('nt-ex-y'), z = document.getElementById('nt-ex-z');
+    var ia = (typeof INITIAL_AXES_3D === 'object' && INITIAL_AXES_3D) || {};
+    axisTips('exploreK3d', (x && x.value) || ia.x, (y && y.value) || ia.y, (z && z.value) || ia.z);
   }
   function drawPlots() {
     if (pressed) { pending = true; return; }
     try {
-      shortTips();
+      explorerTips(); exploreTips();
       plotNames('explorer3d', function () { return VK; });
       plotNames('exploreK3d', function (i) { return (typeof TRACE_K === 'object' && TRACE_K) ? TRACE_K[i] : null; });
     } catch (e) {}
@@ -501,16 +538,15 @@
     if (pressed) { pending = true; return; }
     var xf = document.getElementById('nt-ex-x').value, yf = document.getElementById('nt-ex-y').value,
         zf = document.getElementById('nt-ex-z').value;
-    var xs = [], ys = [], zs = [], tx = [];
+    var xs = [], ys = [], zs = [];
     gd.data.forEach(function (t, i) {
       var m = /^C(\d+)/.exec(gd._ntOrig ? gd._ntOrig[i].name : t.name), idx = idxOf(TRACE_K[i], +m[1]);
       xs.push(idx.map(function (j) { return EX.X[xf][j]; }));
       ys.push(idx.map(function (j) { return EX.X[yf][j]; }));
       zs.push(idx.map(function (j) { return EX.X[zf][j]; }));
-      var tip = esc(head(TRACE_K[i], +m[1])) + ' · ';
-      tx.push(idx.map(function (j) { return tip + esc(EX.files[EX.file_of[j]]) + ', row ' + EX.row[j]; }));
     });
-    window.Plotly.restyle(gd, {x: xs, y: ys, z: zs, text: tx, hoverinfo: 'text'});
+    window.Plotly.restyle(gd, {x: xs, y: ys, z: zs});
+    exploreTips();
     var up = {}, L = EX.feature_labels || {};
     [['x', xf], ['y', yf], ['z', zf]].forEach(function (p) {
       var r = (p[1] === 'duration' && EX.duration_range) ? EX.duration_range : null;
@@ -571,6 +607,7 @@
     cb.onchange = function () {
       showGraph = cb.checked;
       try { window.localStorage.setItem(SHOW_KEY, showGraph ? '1' : '0'); } catch (e) {}
+      if (showGraph) prefetch();
       Object.keys(evPanels).forEach(function (k) {
         evPanels[k].P.querySelector('.nt-ev-show').checked = showGraph;
         renderPanel(evPanels[k]);
@@ -594,28 +631,148 @@
       var c = clusterOfTrace(gd, p.curveNumber);
       if (c == null) return;
       clearTimeout(st.timer);
-      st.timer = setTimeout(function () { show(st, {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber,
-                                                    trace: p.curveNumber}); }, 120);
+      var t = {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber, trace: p.curveNumber};
+      if (localData(t)) { show(st, t); return; }           // cached: at once
+      st.timer = setTimeout(function () { show(st, t); }, 120);
     });
     gd.on('plotly_click', function (d) {
       if (!d || !d.points || !d.points.length) return;
       var p = d.points[0], c = clusterOfTrace(gd, p.curveNumber);
       if (c == null) return;
       clearTimeout(st.timer);
-      pinTo(st, {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber, trace: p.curveNumber});
+      var t = {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber, trace: p.curveNumber};
+      // plotly reports this while the button is still down (also at the start of a rotation): keep the
+      // point only once the button is up without having moved (release() above); not from a mouse = at once
+      if (pressed) st.pendingClick = t; else pinTo(st, t);
     });
     renderPanel(st);
     try { window.Plotly.Plots.resize(gd); } catch (e) {}
+    // the plot follows its column (window resized, side tools opened): it never runs under the panel
+    if (window.ResizeObserver) {
+      var rt = null;
+      new ResizeObserver(function () {
+        clearTimeout(rt);
+        rt = setTimeout(function () {
+          if (!host.offsetWidth || !gd._fullLayout || pressed) return;
+          if (Math.abs(gd._fullLayout.width - host.clientWidth) > 2) {
+            try { Promise.resolve(window.Plotly.Plots.resize(gd)).catch(function () {}); } catch (e) {}
+          }
+        }, 120);
+      }).observe(host);
+    }
   }
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     Object.keys(evPanels).forEach(function (k) { if (evPanels[k].pin) pinTo(evPanels[k], null); });
   });
   function keyOf(t) { return t.k + ':' + t.c + ':' + t.j; }
+
+  // ---- previews of every event of the run, downloaded in the background while "Show graph" is on
+  var PV = {man: null, manP: null, items: {}, parts: {}, inflight: {}, pos: {}, med: {}, running: false};
+  function labelsFor(k) {
+    if (PV.man && k === PV.man.vk) return PV.man.labels_vk;
+    if (EX && EX.labels && EX.labels[String(k)]) return EX.labels[String(k)];
+    return null;
+  }
+  function posOf(k, c) {                       // the events of cluster c at K, in the order of its trace
+    var key = k + ':' + c;
+    if (!PV.pos[key]) {
+      var L = labelsFor(k);
+      if (!L) return null;
+      var out = [];
+      for (var i = 0; i < L.length; i++) if (L[i] === c) out.push(i);
+      PV.pos[key] = out;
+    }
+    return PV.pos[key];
+  }
+  function pointIndex(t) { var p = posOf(t.k, t.c); return (p && t.j < p.length) ? p[t.j] : null; }
+  function clusterMedian(k, c) {
+    var key = k + ':' + c;
+    if (!PV.med[key]) {
+      var pos = posOf(k, c), F = PV.man.features.length, out = [];
+      for (var f = 0; f < F; f++) {
+        var v = pos.map(function (i) { return PV.man.ranks[i][f]; }).filter(function (x) { return x !== null; })
+                   .sort(function (a, b) { return a - b; });
+        out.push(v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null);
+      }
+      PV.med[key] = out;
+    }
+    return PV.med[key];
+  }
+  function expandTrace(tr) {
+    if (!tr) return null;
+    return {t0: tr.t0, t1: tr.t1, a: tr.a, b: tr.b, channels: tr.channels.map(function (ch) {
+      var n = ch.q.length, dx = n > 1 ? (ch.x1 - ch.x0) / (n - 1) : 0, sp = (ch.hi - ch.lo) || 0;
+      return {role: ch.role, name: ch.name, units: ch.units, marks: ch.marks,
+              t: ch.q.map(function (q, j) { return ch.x0 + j * dx; }),
+              y: ch.q.map(function (q) { return q < 0 ? null : ch.lo + q / 999 * sp; })};
+    })};
+  }
+  function localData(t) {
+    if (!PV.man) return null;
+    var pos = posOf(t.k, t.c);
+    if (!pos || t.j >= pos.length) return null;
+    var i = pos[t.j], it = PV.items[i];
+    if (!it) return null;
+    if (!it._trace && it.trace) it._trace = expandTrace(it.trace);
+    return {k: t.k, cluster: t.c, j: t.j, n_in_cluster: pos.length, file: it.file, row: it.row, set: it.set,
+            features: it.features, event: it.event, status: it.status, trace: it._trace || null,
+            radar: {features: PV.man.features, labels: PV.man.feature_labels, event: PV.man.ranks[i],
+                    cluster_median: clusterMedian(t.k, t.c)},
+            viewer: (it.event && it.status !== 'deleted')
+              ? '/cluster-view/?run=' + R.run_id + '&k=' + t.k + '&ev=' + it.event.id + '&vk=' + VK : null};
+  }
+  function loadManifest() {
+    if (!PV.manP) {
+      PV.manP = fetch((URLS.previews || ('/api/cluster/' + R.run_id + '/previews')) + '?vk=' + VK,
+                      {credentials: 'same-origin'})
+        .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; }); })
+        .then(function (m) { PV.man = m; return m; })
+        .catch(function (e) { PV.manP = null; throw e; });
+    }
+    return PV.manP;
+  }
+  function fetchPart(p) {
+    if (PV.parts[p]) return Promise.resolve();
+    if (PV.inflight[p]) return PV.inflight[p];
+    var url = (URLS.previews || ('/api/cluster/' + R.run_id + '/previews')) + '/' + PV.man.stamp + '/' + p;
+    PV.inflight[p] = fetch(url, {credentials: 'same-origin'})      // the browser keeps these (address = state)
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (d) { d.items.forEach(function (it) { PV.items[it.i] = it; }); PV.parts[p] = true; })
+      .finally(function () { delete PV.inflight[p]; });
+    return PV.inflight[p];
+  }
+  function prefetch() {
+    if (PV.running || !showGraph) return;
+    PV.running = true;
+    loadManifest().then(function (m) {
+      var p = 0;
+      (function next() {
+        if (!showGraph || p >= m.parts) { PV.running = false; return; }
+        var q = p++;
+        fetchPart(q).then(function () { setTimeout(next, 30); }, function () { setTimeout(next, 500); });
+      })();
+    }, function () { PV.running = false; });
+  }
   function show(st, t) {
     st.cur = t;
     var key = keyOf(t);
-    if (evCache[key]) { renderPanel(st); return; }
+    var loc = localData(t);
+    if (loc) { evCache[key] = loc; renderPanel(st); return; }
+    if (evCache[key] && !evCache[key].error) { renderPanel(st); return; }
+    var pi = pointIndex(t);
+    if (pi != null && PV.man) {                       // its preview file is not here yet: fetch that one first
+      renderPanel(st, true);
+      fetchPart(Math.floor(pi / PV.man.part_size)).then(function () {
+        var d = localData(t);
+        if (d) { evCache[key] = d; if (st.cur && keyOf(st.cur) === key) renderPanel(st); }
+        else showRemote(st, t, key);
+      }, function () { showRemote(st, t, key); });
+      return;
+    }
+    showRemote(st, t, key);
+  }
+  function showRemote(st, t, key) {
     if (st.ctl) { try { st.ctl.abort(); } catch (e) {} }
     st.ctl = window.AbortController ? new AbortController() : null;
     renderPanel(st, true);
@@ -638,7 +795,7 @@
   function step(st, dir) {
     var t = st.pin || st.cur;
     if (!t) return;
-    var d = evCache[keyOf(t)], n = d && d.n_in_cluster;
+    var d = evCache[keyOf(t)] || localData(t), n = d && d.n_in_cluster;
     if (!n) return;
     pinTo(st, {k: t.k, c: t.c, j: ((t.j + dir) % n + n) % n, trace: t.trace});
   }
@@ -646,6 +803,8 @@
   function ring(st, t) {
     var gd = st.gd;
     if (!window.Plotly || !gd.data) return;
+    if (pressed) { st.ringLater = {t: t}; return; }   // never change the plot in the middle of a drag
+    st.ringLater = null;
     var old = st.ring;
     if (old && (!t || old.trace !== t.trace)) {
       try { window.Plotly.restyle(gd, {'marker.size': old.size, 'marker.symbol': 'circle'}, [old.trace]); } catch (e) {}
@@ -674,6 +833,7 @@
                                  : 'Click a point to see its event here (Esc lets go).';
     info.style.display = t ? 'block' : 'none';
     nav.style.display = st.pin ? 'flex' : 'none';
+    if (!st.pin) P.querySelector('.nt-ev-pos').textContent = '';
     extra.innerHTML = '';
     if (!t) { view.classList.add('off'); view.removeAttribute('href'); return; }
     if (!d) {
@@ -720,7 +880,7 @@
       ctx.fillStyle = '#6b7280'; ctx.font = '12px sans-serif'; ctx.fillText('No feature values for a radar.', 10, 24);
       return;
     }
-    var n = rd.features.length, cx = 145, cy = 134, R0 = 80;
+    var n = rd.features.length, cx = 145, cy = 134, R0 = 72;
     var ang = function (i) { return -Math.PI / 2 + 2 * Math.PI * i / n; };
     var P = function (i, v) { return [cx + Math.cos(ang(i)) * R0 * v, cy + Math.sin(ang(i)) * R0 * v]; };
     ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1;
@@ -733,9 +893,13 @@
     for (var i = 0; i < n; i++) {
       var e = P(i, 1);
       ctx.strokeStyle = '#e5e7eb'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(e[0], e[1]); ctx.stroke();
-      var lp = P(i, 1.13), c = Math.cos(ang(i));
-      ctx.textAlign = Math.abs(c) < 0.25 ? 'center' : (c > 0 ? 'left' : 'right');
-      ctx.fillText(String(rd.features[i]).slice(0, 14), lp[0], lp[1]);
+      var lp = P(i, 1.12), c = Math.cos(ang(i)), txt = String(rd.features[i]).slice(0, 14);
+      var w = ctx.measureText(txt).width;
+      // keep every label inside the canvas
+      var x0 = Math.abs(c) < 0.25 ? lp[0] - w / 2 : (c > 0 ? lp[0] : lp[0] - w);
+      x0 = Math.max(3, Math.min(290 - 3 - w, x0));
+      ctx.textAlign = 'left';
+      ctx.fillText(txt, x0, lp[1]);
     }
     function poly(vals, fill, stroke, dash) {
       var pts = [];
@@ -936,10 +1100,21 @@
       return r;
     };
   }
+  var origAxis = window.updateAxis3D;
+  if (typeof origAxis === 'function') {
+    window.updateAxis3D = function () { var r = origAxis.apply(this, arguments); explorerTips(); return r; };
+  }
+  function markSample() {
+    Array.prototype.forEach.call(document.querySelectorAll('.meta'), function (m) {
+      if (/^\s*Sample:/.test(m.textContent)) m.classList.add('nt-sample');
+    });
+  }
   function start() {
+    markSample();
     reportTools(); exploreTools(); chosenBanner();
     setupEventPanel('explorer3d'); setupEventPanel('exploreK3d');
     drawAll(); openFromHash();
+    if (showGraph) setTimeout(prefetch, 300);
   }
   if (document.readyState === 'loading') {
     // after the report's own DOMContentLoaded handler has filled the Explore table

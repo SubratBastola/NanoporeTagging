@@ -562,6 +562,48 @@ def point_index(run, k, c, j):
     return int(idx[int(j)]), len(idx)
 
 
+def feature_ranks(pooled, feats):
+    """Every event's rank on every feature among all events of the run: 0 = lowest value, 1 = highest
+    (ties share their middle rank; None where the value is missing). Rows = events, columns = feats."""
+    out = np.full((len(pooled), len(feats)), np.nan)
+    for j, f in enumerate(feats):
+        v = pooled[f].to_numpy(dtype=float)
+        ok = np.isfinite(v)
+        n = int(ok.sum())
+        if n == 0:
+            continue
+        srt = np.sort(v[ok])
+        lo = np.searchsorted(srt, v, side="left")
+        hi = np.searchsorted(srt, v, side="right")
+        mid = (lo + hi - 1) / 2.0                     # 0-based rank; ties share their middle rank
+        out[:, j] = np.where(ok, mid / (n - 1) if n > 1 else 0.5, np.nan)
+    return out
+
+
+def _labels_of(feats):
+    from . import vendor
+    try:
+        lab_of = vendor.clustering()._feature_label
+    except Exception:   # noqa: BLE001
+        lab_of = str
+    return [lab_of(f) for f in feats]
+
+
+def radar(run, pooled, feats, k, c, i):
+    """Where the event stands on every feature of the run, as a rank among all events the run clustered
+    (0 = lowest value, 1 = highest), with the median rank of its cluster's events for comparison. Ranks
+    put features with different units and skewed spreads on one scale."""
+    ranks = feature_ranks(pooled, feats)
+    in_c = labels_at(run, k) == int(c)
+
+    def r4(x):
+        return None if not np.isfinite(x) else round(float(x), 4)
+    med = [r4(np.nanmedian(ranks[in_c, j])) if np.isfinite(ranks[in_c, j]).any() else None
+           for j in range(len(feats))]
+    return {"features": feats, "labels": _labels_of(feats), "event": [r4(x) for x in ranks[i]],
+            "cluster_median": med}
+
+
 def run_read_at(run):
     """When the run read its events (its job started); an event saved after that changed after the run."""
     with db() as con:
@@ -569,45 +611,102 @@ def run_read_at(run):
     return float((j and j["started_at"]) or run.get("created_at") or 0)
 
 
-def radar(run, pooled, feats, k, c, i):
-    """Where the event stands on every feature of the run, as a rank among all events the run clustered
-    (0 = lowest value, 1 = highest), with the median rank of its cluster's events for comparison. Ranks
-    put features with different units and skewed spreads on one scale."""
-    from . import vendor
-    try:
-        lab_of = vendor.clustering()._feature_label
-    except Exception:   # noqa: BLE001
-        lab_of = str
-    labels = labels_at(run, k)
-    in_c = labels == int(c)
-    ev, med = [], []
-    for f in feats:
-        v = pooled[f].to_numpy(dtype=float)
-        ok = np.isfinite(v)
-        n = int(ok.sum())
-        if n == 0:
-            ev.append(None)
-            med.append(None)
-            continue
-        srt = np.sort(v[ok])
-        lo = np.searchsorted(srt, v, side="left")
-        hi = np.searchsorted(srt, v, side="right")
-        mid = (lo + hi - 1) / 2.0                     # 0-based rank; ties share their middle rank
-        rank = np.where(ok, mid / (n - 1) if n > 1 else 0.5, np.nan)
-        ev.append(None if not np.isfinite(rank[i]) else round(float(rank[i]), 4))
-        rc = rank[in_c & ok]
-        med.append(round(float(np.median(rc)), 4) if len(rc) else None)
-    return {"features": feats, "labels": [lab_of(f) for f in feats], "event": ev, "cluster_median": med}
-
-
 TRACE_MARGIN = 0.5          # signal shown around an event: half its length on each side
-TRACE_POINTS = 700          # points per channel (min/max envelope beyond that)
+TRACE_POINTS = 700          # points per channel for one point (min/max envelope beyond that)
+PREVIEW_POINTS = 200        # points per channel in the cached previews (report_views.preview_part)
+PREVIEW_PART = 100          # events per cached preview file
+_MARKS = {"opt": [("O1", "event_start", "optical_base"), ("O2", "event_plateau", "optical_rise"),
+                  ("O3", "event_end", "optical_end")],
+          "optref": [("R1", "event_start", "opticalre_base"), ("R2", "event_plateau", "opticalre_rise"),
+                     ("R3", "event_end", "opticalre_end")],
+          "elec": [("E1", "entry_base_t", "entry_base"), ("E2", "entry_peak_t", "entry_peak"),
+                   ("E3", "exit_peak_t", "exit_peak"), ("E4", "exit_base_t", "exit_base")]}
+
+
+def _sig(v):
+    return None if v is None or not np.isfinite(v) else float(f"{float(v):.5g}")
+
+
+def event_trace(e, rec, points, compact=False):
+    """The signal around an event on its three channels (optical, optical ref, electrical) with its
+    landmarks, read from the display store like the Tagger. compact: y only, the samples evenly spread
+    from t0 to t1 of each channel (for the cached previews)."""
+    from . import store
+    if not rec or rec["status"] != "ready" or not rec["zarr_path"]:
+        return None
+    times = [e[t] for t in ("window_start", "window_end", "event_start", "event_plateau", "event_end",
+                            "entry_base_t", "entry_peak_t", "exit_peak_t", "exit_base_t") if e[t] is not None]
+    if e["window_start"] is not None and e["window_end"] is not None:
+        a, b = e["window_start"], e["window_end"]
+    elif times:
+        a, b = min(times), max(times)
+    else:
+        return None
+    span = max(b - a, 0.01)
+    t0, t1 = max(0.0, a - TRACE_MARGIN * span), min(float(rec["duration"]), b + TRACE_MARGIN * span)
+    try:
+        attrs = store.group_attrs(rec["zarr_path"])
+    except Exception:   # noqa: BLE001
+        return None
+    fs, n = float(rec["display_fs"]), int(rec["display_n"])
+    chans = {int(x["index"]): x for x in (jload(rec["channels_json"], []) or attrs.get("channels", []))}
+    traces = []
+    for role, ch in (("opt", rec["role_opt"]), ("optref", rec["role_optref"]), ("elec", rec["role_elec"])):
+        if ch is None:
+            continue
+        try:
+            x, y, _ = store.read_window(rec["zarr_path"], int(ch), t0, t1, fs, n, attrs.get("levels", []),
+                                        attrs.get("pyramid_factor", 10), budget=points)
+        except Exception:   # noqa: BLE001
+            continue
+        x = np.asarray(x, dtype=float)
+        y = np.asarray(y, dtype=float)
+        lm = []
+        for lab, tk, vk in _MARKS[role]:
+            if e[tk] is None:
+                continue
+            v = e[vk]
+            if v is None:
+                v = float(store.values_at(rec["zarr_path"], int(ch), [e[tk]], fs, n)[0])
+            lm.append({"label": lab, "t": round(float(e[tk]), 6), "v": _sig(v)})
+        c_ = chans.get(int(ch), {})
+        tr = {"role": role, "name": c_.get("name", f"ch{ch}"), "units": c_.get("units", ""), "marks": lm}
+        if compact:
+            # samples as levels 0..999 between the channel's lowest and highest value (-1 = missing):
+            # plenty for a small graph and a fraction of the size
+            fin = np.isfinite(y)
+            lo_, hi_ = (float(y[fin].min()), float(y[fin].max())) if fin.any() else (0.0, 1.0)
+            q = np.where(fin, np.round((y - lo_) / ((hi_ - lo_) or 1.0) * 999), -1).astype(int)
+            tr.update(x0=round(float(x[0]), 6) if len(x) else t0, x1=round(float(x[-1]), 6) if len(x) else t1,
+                      lo=_sig(lo_), hi=_sig(hi_), q=q.tolist())
+        else:
+            tr.update(t=[round(float(v), 6) for v in x], y=[None if not np.isfinite(v) else float(v) for v in y])
+        traces.append(tr)
+    return {"t0": t0, "t1": t1, "a": a, "b": b, "channels": traces}
+
+
+def _event_state(eid, read_at):
+    """(event row, recording row, status) of a clustered event now: ok / changed / deleted / missing."""
+    if eid is None:
+        return None, None, "missing"
+    with db() as con:
+        e = one(con, "SELECT * FROM events WHERE id=?", (int(eid),))
+        rec = one(con, "SELECT * FROM recordings WHERE id=?", (e["recording_id"],)) if e else None
+    if e is None:
+        return None, None, "missing"
+    if e["deleted"]:
+        return e, rec, "deleted"
+    return e, rec, ("changed" if (e["updated_at"] or 0) > read_at else "ok")
+
+
+def _event_ref(e, rec, pe):
+    return {"id": e["id"], "event_no": e["event_no"], "set_id": e["set_id"], "recording_id": e["recording_id"],
+            "file_name": rec["file_name"] if rec else pe["file_name"]}
 
 
 def point_info(run, k, c, j):
     """Everything the report's event panel shows for one point: the event, the run's feature values,
     whether the event changed after the run, and the signal around it (three channels, landmarks)."""
-    from . import store
     i, n_c = point_index(run, k, c, j)
     pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
     feats = [f for f in pooled.columns if f not in ("source_file", "source_row", "cluster")]
@@ -618,69 +717,86 @@ def point_info(run, k, c, j):
            "features": {f: (None if pd.isna(row[f]) else float(row[f])) for f in feats},
            "event": None, "status": "missing", "trace": None}
     out["radar"] = radar(run, pooled, feats, int(k), int(c), i)
-    eid = pe["db_event_id"]
-    if eid is None:
-        return out
-    with db() as con:
-        e = one(con, "SELECT * FROM events WHERE id=?", (int(eid),))
-        rec = one(con, "SELECT * FROM recordings WHERE id=?", (e["recording_id"],)) if e else None
+    e, rec, out["status"] = _event_state(pe["db_event_id"], run_read_at(run))
     if e is None:
         return out
-    out["event"] = {"id": e["id"], "event_no": e["event_no"], "set_id": e["set_id"], "recording_id": e["recording_id"],
-                    "file_name": rec["file_name"] if rec else pe["file_name"]}
-    if e["deleted"]:
-        out["status"] = "deleted"
-        return out
-    out["status"] = "changed" if (e["updated_at"] or 0) > run_read_at(run) else "ok"
-    if not rec or rec["status"] != "ready" or not rec["zarr_path"]:
-        return out
-    times = [e[t] for t in ("window_start", "window_end", "event_start", "event_plateau", "event_end",
-                            "entry_base_t", "entry_peak_t", "exit_peak_t", "exit_base_t") if e[t] is not None]
-    if e["window_start"] is not None and e["window_end"] is not None:
-        a, b = e["window_start"], e["window_end"]
-    elif times:
-        a, b = min(times), max(times)
-    else:
-        return out
-    span = max(b - a, 0.01)
-    t0, t1 = max(0.0, a - TRACE_MARGIN * span), min(float(rec["duration"]), b + TRACE_MARGIN * span)
-    try:
-        attrs = store.group_attrs(rec["zarr_path"])
-    except Exception:   # noqa: BLE001
-        return out
-    fs, n = float(rec["display_fs"]), int(rec["display_n"])
-    chans = {int(x["index"]): x for x in (jload(rec["channels_json"], []) or attrs.get("channels", []))}
-    marks = {"opt": [("O1", "event_start", "optical_base"), ("O2", "event_plateau", "optical_rise"),
-                     ("O3", "event_end", "optical_end")],
-             "optref": [("R1", "event_start", "opticalre_base"), ("R2", "event_plateau", "opticalre_rise"),
-                        ("R3", "event_end", "opticalre_end")],
-             "elec": [("E1", "entry_base_t", "entry_base"), ("E2", "entry_peak_t", "entry_peak"),
-                      ("E3", "exit_peak_t", "exit_peak"), ("E4", "exit_base_t", "exit_base")]}
-    traces = []
-    for role, ch in (("opt", rec["role_opt"]), ("optref", rec["role_optref"]), ("elec", rec["role_elec"])):
-        if ch is None:
-            continue
-        try:
-            x, y, inf = store.read_window(rec["zarr_path"], int(ch), t0, t1, fs, n, attrs.get("levels", []),
-                                          attrs.get("pyramid_factor", 10), budget=TRACE_POINTS)
-        except Exception:   # noqa: BLE001
-            continue
-        lm = []
-        for lab, tk, vk in marks[role]:
-            if e[tk] is None:
-                continue
-            v = e[vk]
-            if v is None:
-                v = float(store.values_at(rec["zarr_path"], int(ch), [e[tk]], fs, n)[0])
-            lm.append({"label": lab, "t": round(float(e[tk]), 6), "v": None if v is None or not np.isfinite(v) else
-                       float(v)})
-        c_ = chans.get(int(ch), {})
-        traces.append({"role": role, "name": c_.get("name", f"ch{ch}"), "units": c_.get("units", ""),
-                       "t": [round(float(v), 6) for v in np.asarray(x, dtype=float)],
-                       "y": [None if not np.isfinite(v) else float(v) for v in np.asarray(y, dtype=float)],
-                       "marks": lm})
-    out["trace"] = {"t0": t0, "t1": t1, "a": a, "b": b, "channels": traces}
+    out["event"] = _event_ref(e, rec, pe)
+    if out["status"] != "deleted":
+        out["trace"] = event_trace(e, rec, TRACE_POINTS)
     return out
+
+
+# ------------------------------------------------------------------ cached previews of every event
+# The report page downloads the previews of all of a run's events in the background (when "Show graph" is
+# on), so hovering is instant. They are made once per state of the run's events and kept on disk; their
+# address carries that state (the "stamp"), so the browser can keep them too. An edit or a deletion of one
+# of the run's events gives a new stamp, and the previews are made again.
+def preview_stamp(run):
+    import hashlib
+    with db() as con:
+        r = one(con, """SELECT COUNT(*) AS n, MAX(e.updated_at) AS u, SUM(e.deleted) AS d
+                        FROM cluster_labels l JOIN events e ON e.id=l.event_id WHERE l.run_id=?""", (run["id"],))
+    key = f"{cfg().VERSION}|{run['id']}|{run.get('out_dir')}|{r['n']}|{r['u']}|{r['d']}|{PREVIEW_POINTS}"
+    return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def preview_manifest(run, vk):
+    """What the page needs besides the previews: the clusters at the report's K (to find a point's event),
+    every event's feature ranks (for the radar) and how the previews are split into files."""
+    pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
+    feats = [f for f in pooled.columns if f not in ("source_file", "source_row", "cluster")]
+    ranks = feature_ranks(pooled, feats)
+    n = len(pooled)
+    return {"stamp": preview_stamp(run), "n": n, "part_size": PREVIEW_PART,
+            "parts": (n + PREVIEW_PART - 1) // PREVIEW_PART, "vk": int(vk),
+            "labels_vk": labels_at(run, vk).tolist(), "features": feats, "feature_labels": _labels_of(feats),
+            "ranks": [[None if not np.isfinite(x) else round(float(x), 4) for x in row] for row in ranks]}
+
+
+def preview_part(run, part, stamp):
+    """Gzipped JSON of the previews of events part*PREVIEW_PART .. (part+1)*PREVIEW_PART-1 (pooled order),
+    from <run>/nanotag_previews/<stamp>/, made on first request. None if the stamp is not current."""
+    import gzip
+    if stamp != preview_stamp(run):
+        return None
+    d = Path(run["out_dir"]) / "nanotag_previews" / stamp
+    f = d / f"p{int(part)}.json.gz"
+    if f.exists():
+        return f.read_bytes()
+    pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
+    feats = [x for x in pooled.columns if x not in ("source_file", "source_row", "cluster")]
+    lo, hi = int(part) * PREVIEW_PART, min(len(pooled), (int(part) + 1) * PREVIEW_PART)
+    if lo >= hi:
+        return None
+    pes = pooled_events(run)
+    read_at = run_read_at(run)
+    items = []
+    for i in range(lo, hi):
+        row, pe = pooled.iloc[i], pes[i]
+        it = {"i": i, "file": pe["source_file"], "row": pe["source_row"], "set": pe["annotation_set"],
+              "features": {x: (None if pd.isna(row[x]) else float(row[x])) for x in feats},
+              "event": None, "status": "missing", "trace": None}
+        e, rec, it["status"] = _event_state(pe["db_event_id"], read_at)
+        if e is not None:
+            it["event"] = _event_ref(e, rec, pe)
+            if it["status"] != "deleted":
+                try:
+                    it["trace"] = event_trace(e, rec, PREVIEW_POINTS, compact=True)
+                except Exception as ex:     # noqa: BLE001 (one bad event never stops the others)
+                    log.warning("run %s event %s: preview failed: %s", run["id"], e["id"], ex)
+        items.append(it)
+    data = gzip.compress(json.dumps({"part": int(part), "items": items}, separators=(",", ":")).encode(), 6)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        for old in d.parent.iterdir():          # previews of earlier states of the events are not needed
+            if old.is_dir() and old.name != stamp:
+                shutil.rmtree(old, ignore_errors=True)
+        tmp = f.with_name(f.name + f".tmp{os.getpid()}")
+        tmp.write_bytes(data)
+        os.replace(tmp, f)
+    except OSError as ex:
+        log.warning("run %s: preview cache not written: %s", run["id"], ex)
+    return data
 
 
 # ------------------------------------------------------------------ Explore other K: data for the 3D plot

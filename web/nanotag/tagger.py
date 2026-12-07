@@ -817,6 +817,10 @@ VIEWER_EXTRA = """<style>
 .nt-cl-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .nt-cl-btn { text-decoration: none; color: #111; font-size: 13px; }
 .nt-cl-btn:hover { border-color: #1f3a8a; color: #1f3a8a; }
+.nt-cl-step { font-size: 20px; line-height: 1; padding: 2px 12px 5px; border: 1px solid #cbd5e1; border-radius: 7px;
+              background: #fff; cursor: pointer; font-weight: 700; }
+.nt-cl-step:hover { border-color: #1f3a8a; color: #1f3a8a; }
+.nt-cl-pos { color: #334155; font-size: 13px; min-width: 150px; text-align: center; }
 button.dash-dropdown:disabled, .dash-dropdown[disabled] { opacity: .5; cursor: not-allowed; }
 </style>"""
 
@@ -869,8 +873,14 @@ def init_tagger(server, viewer=False):
         ], className="nt-cl-row"),
             html.Div([
                 html.Div(id="cl-legend", className="nt-cl-legend"),
-                html.A("↩ Go to cluster report", id="cl-report", href="#", className="nt-tbtn nt-cl-btn",
-                       style={"marginLeft": "auto"}),
+                html.Span([
+                    html.Button("‹", id="cl-prev", className="nt-cl-step",
+                                title="Previous event of the selected event's cluster (all files)"),
+                    html.Span(id="cl-pos", className="nt-cl-pos"),
+                    html.Button("›", id="cl-next", className="nt-cl-step",
+                                title="Next event of the selected event's cluster (all files)"),
+                ], style={"marginLeft": "auto", "display": "inline-flex", "alignItems": "center", "gap": "6px"}),
+                html.A("↩ Go to cluster report", id="cl-report", href="#", className="nt-tbtn nt-cl-btn"),
                 html.A("✏ Switch to editing view", id="edit-link", href="#", className="nt-tbtn nt-cl-btn",
                        target="_blank", title="Open this event in the editing Tagger (a new tab)"),
             ], className="nt-cl-row")]
@@ -1032,6 +1042,20 @@ def init_tagger(server, viewer=False):
         if only == "none":
             return [e for e in evs if str(e["id"]) not in lab]
         return [e for e in evs if str(lab.get(str(e["id"]))) == str(only)]
+
+    def _cluster_steps(evs, trig, sel, cl, only, *_):
+        """Cluster view: ‹ › step through the events of the selected event's cluster (or of the cluster
+        shown, when nothing is selected); ◀ Prev / Next event ▶ through the events shown."""
+        if trig not in ("cl-prev", "cl-next"):
+            return _only(evs, cl, only), trig
+        lab = (cl or {}).get("labels") or {}
+        c = lab.get(str(sel)) if sel else None
+        if c is None and (only or "all") not in ("all", "none"):
+            c = int(only)
+        step = "next-ev" if trig == "cl-next" else "prev-ev"
+        if c is None:
+            return [], step
+        return [e for e in evs if lab.get(str(e["id"])) == c], step
 
     def _band(cl, c, alpha=0.22):
         from .cluster_view import rgba
@@ -1290,6 +1314,24 @@ def init_tagger(server, viewer=False):
             rec = "" if d["k"] == d["final_k"] else f" (the run's recommended K is {d['final_k']})"
             title = f"Clusters of '{d['run_name']}' at K = {d['k']}{rec}"
             return d, title, chips, opts_, d["report"], no_update
+
+        @app.callback(Output("cl-pos", "children"), Input("sel", "data"), Input("cl", "data"),
+                      Input("events", "data"), State("ctx", "data"))
+        def cl_pos(sel, cl, events, ctx):
+            """'event 12 of 369 in C1 (Full)': where the selected event is in its cluster (all files)."""
+            if not ctx or not cl or cl.get("error"):
+                return ""
+            lab = cl.get("labels") or {}
+            c = lab.get(str(sel)) if sel else None
+            if c is None:
+                return "select an event" if not sel else "not clustered"
+            segs = segments(ctx, ["on"])
+            evs = [e for e in view_events(ctx, segs, ["on"], events) if lab.get(str(e["id"])) == c]
+            spans = sorted((s, e["id"]) for e in evs for s, _ in [_ev_span(e)] if s is not None)
+            ids = [i for _, i in spans]
+            pos = ids.index(sel) + 1 if sel in ids else "?"
+            disp = cl.get("display") or []
+            return f"event {pos} of {len(ids)} in {_short(disp[c], 28) if c < len(disp) else f'C{c}'}"
 
         @app.callback(Output("edit-link", "href"), Input("sel", "data"), Input("ctx", "data"))
         def edit_link(sel, ctx):
@@ -1561,7 +1603,8 @@ def init_tagger(server, viewer=False):
                   Input("pan-l", "n_clicks"), Input("pan-r", "n_clicks"),
                   State("window", "data"), State("nav", "data"), State("ctx", "data"), State("events", "data"),
                   State("sel", "data"), State("opts", "value"), State("zoom", "data"), State("allfiles", "value"),
-                  *([State("cl", "data"), State("cl-only", "value")] if viewer else []),
+                  *([State("cl", "data"), State("cl-only", "value"), Input("cl-prev", "n_clicks"),
+                     Input("cl-next", "n_clicks")] if viewer else []),
                   prevent_initial_call=True)
     def xbuttons(a, b, c_, d, e_, f_, pl, pr, window, nav, ctx, events, sel, opts, zoom, allf, *cl_args):
         if not ctx:
@@ -1585,7 +1628,7 @@ def init_tagger(server, viewer=False):
         else:
             evs = view_events(ctx, segs, allf, events)
             if viewer:
-                evs = _only(evs, *cl_args)
+                evs, trig = _cluster_steps(evs, trig, sel, *cl_args)
             spans = sorted(((s, en, ev["id"]) for ev in evs for s, en in [_ev_span(ev)] if s is not None))
             if not spans:
                 return no_update, no_update, no_update, no_update

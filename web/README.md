@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.17.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.18.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.17.tar.gz
-cd nanotag-0.1.17
+tar xzf nanotag-0.1.18.tar.gz
+cd nanotag-0.1.18
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -281,7 +281,8 @@ A run started by mistake can be stopped: **⏹ Stop** on its row (Clustering res
 
 Outputs:
 
-- the interactive **HTML report**. Everything below is shared: everyone who opens the report from
+- the interactive **HTML report**, with the sample name in large type under its title (also in the
+  PDF). Everything below is shared: everyone who opens the report from
   NanoTag sees the same names and colors.
   - **Names.** In the K Breakdown table (and in the Explore other K table), the small ✎ next to a
     cluster gives it a friendly name, shown in parentheses — `C0 (Full)`, `C1 (Partial 1)` (Enter
@@ -307,15 +308,19 @@ Outputs:
     R1–R3, E1–E4), its file, row and the feature values that were clustered. Clicking a point keeps it
     there (it is drawn as a ring; Esc lets go) and **◀ ▶** step through the events of its cluster.
     **Show graph** (ticked by default) turns the preview off: then hovering does nothing and a click
-    shows the details without the graph. **Show radar** adds a radar plot of every feature of the event,
+    shows the details without the graph. While it is on, the previews of all the run's events are
+    downloaded in the background when the report opens (a few MB for a large run, made once on the
+    server and kept by the browser), so hovering is instant; editing or deleting one of the run's events
+    makes them again. A rotation that starts on a point does not keep it; only a click does. **Show radar** adds a radar plot of every feature of the event,
     as its rank among all events of the run (centre lowest, edge highest), with the cluster's median
-    ranks dashed for comparison. Tooltips only say which cluster, file and row a point is. If the event
+    ranks dashed for comparison. Tooltips show the point's values on the three axes chosen. If the event
     was edited or deleted after the run, the panel says so. Both settings are remembered by the browser.
   - **View in Tagger** opens the **cluster view** in a new tab: the Tagger with all files of the event's
     experiment, centred on that event, every event banded in its cluster's color (gray: not clustered),
     the cluster legend, a cluster column in the events table, **Show events of** to keep one cluster
-    (◀ Prev / Next event ▶ then step through that cluster) and **Show cluster annotations** to turn the
-    bands off. Navigation is the Tagger's (thumbwheels, Pan, middle button, zoom buttons); the editing
+    (◀ Prev / Next event ▶ then step through that cluster), **‹ ›** to go to the previous / next event
+    of the selected event's cluster in any file (with "event 12 of 369 in C1" between them) and **Show
+    cluster annotations** to turn the bands off. Navigation is the Tagger's (thumbwheels, Pan, middle button, zoom buttons); the editing
     controls are greyed out and nothing can be saved from it. **✏ Switch to editing view** opens the
     selected event in the normal Tagger; **↩ Go to cluster report** goes back to the report (and K) you
     came from. The cluster view uses the Tagger's own code, and the editing Tagger is unchanged

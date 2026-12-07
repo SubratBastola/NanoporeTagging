@@ -1,4 +1,4 @@
-"""Tests for the 0.1.16 and 0.1.17 changes (clustering report, cluster view), on a throw-away server with synthetic data.
+"""Tests for the 0.1.16 - 0.1.18 changes (clustering report, cluster view), on a throw-away server with synthetic data.
 
     python tests/report_test.py [--chromium /path/to/chrome]      (from the source/release folder, inside the venv)
 
@@ -8,12 +8,15 @@
   3. The clusters at every K: saved by new runs, recovered exactly for older runs; Explore-other-K data.
   4. A full report at a chosen K, with its ZIP and labels CSV.
   5. The event behind a point of a 3D plot (0.1.17): its run values, the signal around it, its status
-     (edited / deleted after the run); the read-only cluster view (/cluster-view/) and its callbacks.
+     (edited / deleted after the run); the read-only cluster view (/cluster-view/) and its callbacks;
+     the cached previews of every event (0.1.18): browser-cacheable, remade when an event changes.
   6. In a real browser (skipped without Playwright): two pencils per cluster, names and colors drawn in
      the tables and plots, the Explore tab's axis choices and size, the 3D plots rotating after many
      renames (also on the right part of the Explore plot), the print snapshot of the 3D Explorer; the
      event panel (hover, click, radar, ◀ ▶, View in Tagger) and the cluster view (bands in the cluster colors,
-     legend, cluster column, filter, greyed edit controls).
+     legend, cluster column, filter, greyed edit controls); 0.1.18: tooltips = the axis values, a rotation
+     that starts on a point does not keep it (a click does, and rotation goes on), previews from the cache,
+     larger title and sample name, the cluster view's ‹ › through the selected event's cluster.
 """
 import argparse
 import io
@@ -212,6 +215,21 @@ def check_points(srv, s, run):
     assert seen >= fk, seen
     assert s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 10 ** 6}).status_code == 404
     assert s.get(f"{base}/api/cluster/{rid}/point", params={"k": "x", "c": 0, "j": 0}).status_code == 400
+    # cached previews (0.1.18): manifest, one gzipped file per 100 events, kept by the browser
+    man = ok(s.get(f"{base}/api/cluster/{rid}/previews", params={"vk": fk}), "previews").json()
+    assert man["n"] == run["n_events"] and len(man["labels_vk"]) == man["n"] and len(man["ranks"]) == man["n"], man.keys()
+    part = ok(s.get(f"{base}/api/cluster/{rid}/previews/{man['stamp']}/0"), "preview part")
+    assert part.headers.get("Content-Encoding") == "gzip" and "immutable" in part.headers.get("Cache-Control", "")
+    items = part.json()["items"]
+    assert len(items) == min(man["n"], man["part_size"]) and items[0]["i"] == 0
+    tr0 = items[0]["trace"]["channels"]
+    assert len(tr0) == 3 and all(len(c["q"]) > 10 and max(c["q"]) <= 999 for c in tr0), [len(c["q"]) for c in tr0]
+    assert s.get(f"{base}/api/cluster/{rid}/previews/abcdef012345/0").status_code == 404
+    pt = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 0}), "p").json()
+    i0 = [i for i, x in enumerate(man["labels_vk"]) if x == 0][0]
+    pv = next((x for x in items if x["i"] == i0), None)
+    if pv:
+        assert pv["event"]["id"] == pt["event"]["id"] and pv["features"] == pt["features"], (pv["event"], pt["event"])
     # an event edited after the run, and one deleted after it
     d0 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 0}), "p0").json()
     d1 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 1}), "p1").json()
@@ -220,6 +238,9 @@ from nanotag import annotations as A
 e = A.get_event({d0['event']['id']}); A.update_event(e['id'], {{'notes': 'edited after the run'}}, e['version'], 'oguz')
 A.delete_events([{d1['event']['id']}], 'oguz')""")
     e0 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 0}), "p0b").json()
+    man2 = ok(s.get(f"{base}/api/cluster/{rid}/previews", params={"vk": fk}), "previews 2").json()
+    assert man2["stamp"] != man["stamp"], "an edit must give the previews a new address"
+    assert s.get(f"{base}/api/cluster/{rid}/previews/{man['stamp']}/0").status_code == 404
     e1 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 1}), "p1b").json()
     assert e0["status"] == "changed" and e0["trace"], e0["status"]
     assert e1["status"] == "deleted" and e1["trace"] is None and "viewer" not in e1, e1["status"]
@@ -341,9 +362,8 @@ def check_browser(srv, run, ck, chromium):
         time.sleep(0.8)
         t = pg.evaluate("document.getElementById('exploreK3d')._fullLayout.scene.xaxis.title.text")
         assert "Optical" in t, t
-        tx = pg.evaluate("(() => { const d = document.getElementById('exploreK3d').data.find(t => t.visible !== false);"
-                         " return d.text && d.text[0]; })()")
-        assert tx and ", row " in tx, tx
+        tx = pg.evaluate("document.getElementById('exploreK3d').data[0].hovertemplate")
+        assert tx.startswith("OSC %{x:.4g} · "), tx                       # tooltip = the chosen axes' values
         assert rotates("exploreK3d", 0.68), "the Explore plot does not rotate on its right part"
         pg.select_option("#k-select", str(ck))
         time.sleep(0.5)
@@ -361,8 +381,14 @@ def check_browser(srv, run, ck, chromium):
         pg.goto(f"{srv.base}/cluster/{rid}/report", referer=srv.base + "/experiments")
         pg.wait_for_function("document.querySelector('.nt-ev-panel')", timeout=60000)
         time.sleep(1)
-        tip = pg.evaluate("document.getElementById('explorer3d').data[0].text[0]")
-        assert " · " in tip and "<br>" not in tip, tip
+        tip = pg.evaluate("document.getElementById('explorer3d').data[0].hovertemplate")
+        assert tip.count("%{") == 3 and "<extra></extra>" in tip, tip
+        fs = pg.evaluate("[getComputedStyle(document.querySelector('h1')).fontSize, "
+                         "getComputedStyle(document.querySelector('.meta.nt-sample')).fontSize]")
+        assert fs == ["30px", "21px"], fs
+        pg.wait_for_function("window.performance.getEntriesByType('resource')"
+                             ".some(e => /previews\\/[0-9a-f]{12}\\/0$/.test(e.name))", timeout=60000)
+        time.sleep(1.5)
         pg.evaluate("document.getElementById('explorer3d').emit('plotly_hover', {points: [{curveNumber: 0, pointNumber: 0}]})")
         pg.wait_for_function("document.querySelector('.nt-ev-info').textContent.indexOf(', row ') > 0", timeout=30000)
         assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-canvas')).display") == "block"
@@ -386,7 +412,35 @@ def check_browser(srv, run, ck, chromium):
         assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-canvas')).display") == "none"
         assert pg.evaluate("getComputedStyle(document.getElementById('explorer3d-print-img')).display") == "none"
         pg.locator(".nt-ev-show").first.check()
-        print("  [browser] event panel: short tooltips, hover preview with graph and radar, click keeps it (ring), ◀ ▶, "
+        # 0.1.18: hovering is served from the cached previews (no request per point)
+        n_point = pg.evaluate("window.performance.getEntriesByType('resource').filter(e => e.name.indexOf('/point?') > 0).length")
+        pg.evaluate("document.getElementById('explorer3d').emit('plotly_hover', {points: [{curveNumber: 1, pointNumber: 1}]})")
+        pg.wait_for_function("document.querySelector('.nt-ev-info').textContent.indexOf(', row ') > 0", timeout=5000)
+        assert pg.evaluate("window.performance.getEntriesByType('resource').filter(e => e.name.indexOf('/point?') > 0).length") == n_point
+        # 0.1.18: plotly reports a 'click' when the button goes down near a point; a rotation that starts there
+        # must not keep the point, a real click must, and the plot must rotate afterwards
+        gd = pg.locator("#explorer3d")
+        gd.scroll_into_view_if_needed()
+        box = gd.bounding_box()
+        cx, cy = box["x"] + box["width"] * 0.35, box["y"] + box["height"] * 0.6
+        cam = "JSON.stringify(document.getElementById('explorer3d')._fullLayout.scene._scene.getCamera().eye)"
+        emit = "document.getElementById('explorer3d').emit('plotly_click', {points: [{curveNumber: 1, pointNumber: 1}]})"
+        c0 = pg.evaluate(cam)
+        pg.mouse.move(cx, cy); pg.mouse.down(); pg.evaluate(emit)
+        pg.mouse.move(cx + 150, cy + 30, steps=10); pg.mouse.up(); time.sleep(0.8)
+        kept = pg.locator(".nt-ev-pos").first.inner_text()
+        assert pg.evaluate(cam) != c0, "no rotation"
+        assert kept == "", f"a rotation kept a point: {kept!r}"
+        pg.mouse.move(cx, cy); pg.mouse.down(); pg.evaluate(emit); pg.mouse.up()
+        pg.wait_for_function("document.querySelector('.nt-ev-pos').textContent.indexOf('2 of') === 0", timeout=10000)
+        time.sleep(0.6)
+        c1 = pg.evaluate(cam)
+        pg.mouse.move(cx, cy); pg.mouse.down(); pg.mouse.move(cx - 150, cy - 20, steps=10); pg.mouse.up(); time.sleep(0.8)
+        assert pg.evaluate(cam) != c1, "no rotation after keeping a point"
+        pg.keyboard.press("Escape")
+        print("  [browser] tooltips = axis values; title/sample larger; hover from the cached previews; "
+              "rotation from a point keeps nothing, a click keeps it and rotation goes on")
+        print("  [browser] event panel: hover preview with graph and radar, click keeps it (ring), ◀ ▶, "
               "Esc, Show graph off")
 
         # 0.1.17: the cluster view
@@ -424,6 +478,18 @@ def check_browser(srv, run, ck, chromium):
             time.sleep(0.5)
             got = pg.evaluate(sel_cl)
             assert got and got.startswith("C0"), got
+        # 0.1.18: ‹ › step through the selected event's cluster, whatever is shown
+        pg.click("#cl-only")
+        pg.locator(".dash-dropdown-option").nth(0).click()                 # all clusters again
+        time.sleep(1)
+        for btn, want in (("#cl-next", 2), ("#cl-next", 3), ("#cl-prev", 2)):
+            before = pg.locator("#cl-pos").inner_text()
+            pg.click(btn)
+            pg.wait_for_function(f"document.querySelector('#cl-pos').textContent !== {before!r}", timeout=30000)
+            time.sleep(0.4)
+            pos = pg.locator("#cl-pos").inner_text()
+            got = pg.evaluate(sel_cl)
+            assert got and got.startswith("C0") and " in C0" in pos, (pos, got)
         pg.locator("#cl-show input").uncheck()
         pg.wait_for_function("!document.querySelector('#graph .js-plotly-plot').data.some(t => t.name === 'clusters')",
                              timeout=30000)
