@@ -1,4 +1,4 @@
-"""Tests for the 0.1.16 - 0.1.19 changes (clustering report, cluster view), on a throw-away server with synthetic data.
+"""Tests for the 0.1.16 - 0.1.20 changes (clustering report, cluster view), on a throw-away server with synthetic data.
 
     python tests/report_test.py [--chromium /path/to/chrome]      (from the source/release folder, inside the venv)
 
@@ -20,6 +20,9 @@
   7. 0.1.19: the report as one HTML file for customers (also inside both ZIPs), opened from disk with no
      server: names, colors, 3D plots, Explore other K, event previews, radar; nothing that edits, no user
      names, no server addresses. The cluster view draws landmark markers only when few events are in view.
+  8. 0.1.20: Live preview beside each 3D plot, the tip under the plot, the radar legend names the cluster;
+     Cluster median properties (overlay radar, per cluster median radar, median values, most typical event)
+     at the report's K and at the K chosen in Explore other K, hidden and left out of PDF / HTML when unticked.
 """
 import argparse
 import io
@@ -191,9 +194,35 @@ print(RV.chosen_labels_frame(run, RV.load_sweep(run), {fk}).to_json(orient='reco
     assert {"ksel", "pairs", "sankey"} <= set(d["figs"]), sorted(d["figs"])
     print(f"  report at chosen K = {ck} (built in {t_build:.1f} s): wording, ZIP, labels CSV matched to the events")
     check_points(srv, s, run)
+    check_medians(srv, s, run, ck)
     check_export(srv, s, run, ck)
     check_landmarks(srv, run)
     return ck
+
+
+def check_medians(srv, s, run, ck):
+    """0.1.20: Cluster median properties at the report's K and at another K."""
+    base, rid, fk = srv.base, run["id"], run["final_k"]
+    labels = pd.read_csv(srv.data / "jobs" / f"cluster_run_{rid}" / "pooled_cluster_labels.csv")
+    for k in (fk, ck):
+        d = ok(s.get(f"{base}/api/cluster/{rid}/medians", params={"k": k}), "medians").json()
+        assert d["k"] == k and len(d["clusters"]) == k and sum(c["n"] for c in d["clusters"]) == run["n_events"] == d["n"]
+        F = len(d["features"])
+        for c in d["clusters"]:
+            assert len(c["rank"]) == len(c["value"]) == F and all(v is None or 0 <= v <= 1 for v in c["rank"]), c["rank"]
+            if c["n"] == 0:
+                continue
+            ex = c["example"]
+            assert ex and len(ex["trace"]["channels"]) == 3 and set(ex["event"]) == {"event_no", "file_name"}, ex and ex.keys()
+            if k == fk:                                   # the example belongs to its cluster
+                assert int(labels["cluster"].iloc[ex["i"]]) == c["c"], (c["c"], ex["i"])
+                vals = labels[labels["cluster"] == c["c"]][d["features"]].median()
+                assert all(abs(float(vals.iloc[j]) - c["value"][j]) <= 1e-3 * max(1.0, abs(float(vals.iloc[j])))
+                           for j in range(F) if c["value"][j] is not None), (vals.tolist(), c["value"])
+    assert s.get(f"{base}/api/cluster/{rid}/medians", params={"k": 99}).status_code == 404
+    assert s.get(f"{base}/api/cluster/{rid}/medians", params={"k": "x"}).status_code == 400
+    print(f"  cluster median properties at K = {fk} and K = {ck}: sizes, median ranks and values, "
+          "a typical example from each cluster")
 
 
 def check_export(srv, s, run, ck):
@@ -211,6 +240,10 @@ def check_export(srv, s, run, ck):
     assert boot["names"][str(fk)]["0"] == "Full\nNarrow band" and boot["colors"][str(fk)]["0"] == "#00A6A6", boot["names"]
     data = boot["data"]
     assert data["explore"] and str(ck) in data["explore"]["labels"], "Explore other K data"
+    assert data["medians"] and {str(fk), str(ck)} <= set(data["medians"]), "Cluster median properties at every K"
+    off = ok(s.get(f"{base}/cluster/{rid}/report/export.html", params={"medians": "0"}), "export without medians")
+    b0 = json.loads(re.search(r"window\.NANOTAG_REPORT = (\{.*?\});</script>", off.text).group(1).replace("<\\/", "</"))
+    assert b0["data"]["medians"] is None and b0["data"]["previews"], "medians=0 leaves out only the medians"
     items = json.loads(gzip.decompress(base64.b64decode(data["previews"])))
     assert len(items) == run["n_events"] == data["manifest"]["n"], (len(items), run["n_events"])
     assert sum(1 for it in items if it["trace"]) >= run["n_events"] - 2
@@ -523,6 +556,55 @@ def check_browser(srv, run, ck, chromium):
         print("  [browser] event panel: hover preview with graph and radar, click keeps it (ring), ◀ ▶, "
               "Esc, Show graph off")
 
+        # 0.1.20: Live preview (ticked = follows the mouse; a click unticks it), the tip under the plot,
+        # the radar legend names the cluster
+        live = "document.querySelector('.nt-ev-live').checked"
+        hover = "document.getElementById('explorer3d').emit('plotly_hover', {points: [{curveNumber: %d, pointNumber: %d}]})"
+        info = "document.querySelector('.nt-ev-info').textContent"
+        assert pg.evaluate(live) is True
+        assert "Click a point to keep its event" in pg.locator(".nt-ev-plot .nt-ev-tip").first.inner_text()
+        assert pg.locator(".nt-ev-hint").count() == 0
+        pg.evaluate("""(() => { window.__txt = []; const f = CanvasRenderingContext2D.prototype.fillText;
+            CanvasRenderingContext2D.prototype.fillText = function (t) { window.__txt.push(String(t)); return f.apply(this, arguments); }; })()""")
+        pg.evaluate(hover % (0, 0))
+        pg.wait_for_function(f"{info}.indexOf(', row ') > 0", timeout=10000)
+        first = pg.evaluate(info)
+        txt = pg.evaluate("window.__txt")
+        assert "cluster median of " in txt and any(x.startswith("C0 (") for x in txt), txt[-12:]
+        pg.evaluate(emit.replace("curveNumber: 1, pointNumber: 1", "curveNumber: 0, pointNumber: 0"))
+        pg.wait_for_function(f"!({live})", timeout=5000)                    # a click unticks Live preview
+        kept = pg.evaluate(info)
+        pg.evaluate(hover % (1, 2)); time.sleep(0.6)
+        assert pg.evaluate(info) == kept, "hover changed a kept event"
+        pg.locator(".nt-ev-live").first.check()                             # back to following the mouse
+        assert pg.locator(".nt-ev-pos").first.inner_text() == ""
+        pg.evaluate(hover % (1, 2))
+        pg.wait_for_function(f"{info} !== {kept!r}", timeout=10000)
+        pg.locator(".nt-ev-live").first.uncheck()                           # unticked by hand: keeps what is shown
+        pg.wait_for_function("document.querySelector('.nt-ev-pos').textContent.indexOf(' of ') > 0", timeout=5000)
+        pg.keyboard.press("Escape")                                         # Esc = tick it again
+        pg.wait_for_function(live, timeout=5000)
+        # 0.1.20: Cluster median properties
+        pg.wait_for_function(f"document.querySelectorAll('#tab-report .nt-med-card').length === {run['final_k']}", timeout=60000)
+        assert pg.locator("#tab-report .nt-med canvas").count() >= 1 + 2 * run["final_k"] - 1
+        pg.locator("#tab-report .nt-med-show").uncheck()
+        assert pg.evaluate("getComputedStyle(document.querySelector('#tab-report .nt-med-body')).display") == "none"
+        assert pg.locator("#nt-export-btn").get_attribute("href").endswith("?medians=0")
+        pg.emulate_media(media="print")
+        assert pg.evaluate("getComputedStyle(document.querySelector('#tab-report .nt-med')).display") == "none"
+        pg.emulate_media(media="screen")
+        pg.locator("#tab-report .nt-med-show").check()
+        assert not pg.locator("#nt-export-btn").get_attribute("href").endswith("?medians=0")
+        pg.evaluate("showReportTab('explore')")
+        pg.select_option("#k-select", str(ck))
+        pg.wait_for_function(f"document.querySelectorAll('#tab-explore .nt-med-card').length === {ck}", timeout=60000)
+        pg.evaluate("showReportTab('report')")
+        assert first and not errors, "browser errors:\n" + "\n".join(errors)
+        print("  [browser] Cluster median properties at the report's K and at Explore's K; unticked: hidden, "
+              "not printed, left out of Download HTML")
+        print("  [browser] Live preview: a click unticks it and the panel stays on that event; ticking it or Esc "
+              "follows the mouse again; tip under the plot; radar legend names the cluster")
+
         # 0.1.17: the cluster view
         pg.goto(srv.base + view, referer=f"{srv.base}/cluster/{rid}/report")
         pg.wait_for_function("document.querySelector('#graph .js-plotly-plot') && "
@@ -608,7 +690,8 @@ def check_browser(srv, run, ck, chromium):
         q.wait_for_function("!document.getElementById('nt-ex-x').disabled", timeout=30000)
         assert q.locator("#nt-report-k").count() == 0
         q.select_option("#k-select", str(ck))
-        time.sleep(0.5)
+        q.wait_for_function(f"document.querySelectorAll('#tab-explore .nt-med-card').length === {ck}", timeout=30000)
+        assert q.locator("#tab-report .nt-med-card").count() == run["final_k"]
         q2 = ctx.new_page()
         q2.on("pageerror", lambda e: errors.append(f"export pageerror: {e}"))
         q2.goto((srv.data / "export_check" / "report_chosen.html").as_uri())

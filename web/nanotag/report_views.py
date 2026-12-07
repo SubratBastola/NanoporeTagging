@@ -819,3 +819,78 @@ def explore_payload(sw):
         "row": sw.pooled["source_row"].astype(int).tolist(),
         "duration_range": ([0, float(sw.X_raw["duration"].max()) + 5.0] if "duration" in sw.features else None),
     }
+
+
+# ------------------------------------------------------------------ cluster median properties (0.1.20)
+MEDIAN_TRACE_POINTS = 400   # points per channel of each cluster's example event
+
+
+def cluster_medians(run, k):
+    """Every cluster at K: its size, the median rank and the median value of each feature, and its most
+    typical event (the one whose ranks are closest to the cluster's median ranks; events edited or deleted
+    after the run are passed over) with the signal around it. Cached with the previews (same stamp)."""
+    stamp = preview_stamp(run)
+    d = Path(run["out_dir"]) / "nanotag_previews" / stamp
+    f = d / f"medians_K{int(k)}.json"
+    if f.exists():
+        try:
+            return json.loads(f.read_text())
+        except (OSError, ValueError):
+            pass
+    pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
+    feats = [x for x in pooled.columns if x not in ("source_file", "source_row", "cluster")]
+    ranks = feature_ranks(pooled, feats)
+    vals = pooled[feats].to_numpy(dtype=float)
+    labels = labels_at(run, k)
+    pes = pooled_events(run)
+    read_at = run_read_at(run)
+    n_all = len(labels)
+    out = {"k": int(k), "n": n_all, "features": feats, "feature_labels": _labels_of(feats), "clusters": []}
+    import warnings
+    for c in range(int(k)):
+        idx = np.flatnonzero(labels == c)
+        item = {"c": c, "n": int(len(idx)), "pct": round(100.0 * len(idx) / max(n_all, 1), 1),
+                "rank": [None] * len(feats), "value": [None] * len(feats), "example": None}
+        if len(idx):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)          # all-NaN features
+                mr = np.nanmedian(ranks[idx], axis=0)
+                mv = np.nanmedian(vals[idx], axis=0)
+                dist = np.nanmean(np.abs(ranks[idx] - mr), axis=1)
+            item["rank"] = [None if not np.isfinite(x) else round(float(x), 4) for x in mr]
+            item["value"] = [None if not np.isfinite(x) else _sig(float(x)) for x in mv]
+            order = idx[np.argsort(np.where(np.isfinite(dist), dist, np.inf), kind="stable")]
+            for i in order[:200]:
+                pe = pes[int(i)]
+                e, rec, status = _event_state(pe["db_event_id"], read_at)
+                if status != "ok":
+                    continue
+                try:
+                    tr = event_trace(e, rec, MEDIAN_TRACE_POINTS, compact=True)
+                except Exception as ex:     # noqa: BLE001
+                    log.warning("run %s event %s: example trace failed: %s", run["id"], e["id"], ex)
+                    tr = None
+                if not tr:
+                    continue
+                item["example"] = {"i": int(i), "file": pe["source_file"], "row": pe["source_row"],
+                                   "event": {"event_no": e["event_no"], "file_name": rec["file_name"]},
+                                   "rank": [None if not np.isfinite(x) else round(float(x), 4) for x in ranks[int(i)]],
+                                   "trace": tr}
+                break
+        out["clusters"].append(item)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(out, separators=(",", ":")))
+        os.replace(tmp, f)
+    except OSError as ex:
+        log.warning("run %s: medians not cached: %s", run["id"], ex)
+    return out
+
+
+def sweep_ks(run):
+    """The K values whose clusters are known for this run (every K of its sweep, else the recommended K)."""
+    try:
+        return [int(x) for x in load_sweep(run).ks]
+    except SweepUnavailable:
+        return [int(run["final_k"])]

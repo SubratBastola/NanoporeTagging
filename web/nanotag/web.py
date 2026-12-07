@@ -1119,6 +1119,7 @@ def _register_routes(app):
                          "explore": url_for("api_cluster_explore", run_id=rid),
                          "point": url_for("api_cluster_point", run_id=rid),
                          "previews": url_for("api_cluster_previews", run_id=rid),
+                         "medians": url_for("api_cluster_medians", run_id=rid),
                          "zip": (url_for("cluster_k_zip", run_id=rid, k=k) if view["chosen"]
                                  else url_for("cluster_zip", run_id=rid)),
                          "labels": (url_for("cluster_k_labels_csv", run_id=rid, k=k) if view["chosen"]
@@ -1162,19 +1163,20 @@ def _register_routes(app):
                             f"{_html.escape(str(e))}.</p>", status=409, mimetype="text/html")
         return _serve_report(run, _report_view(run, k))
 
-    def _export_doc(run, view):
-        """The report at this view as one HTML file for people without an account (report_export)."""
+    def _export_doc(run, view, medians=True):
+        """The report at this view as one HTML file for people without an account (report_export);
+        medians=False leaves out the Cluster median properties section."""
         from . import report_export
         if not Path(view["report"]).exists():
             abort(404)
         script = (Path(app.static_folder) / "report_names.js").read_text(encoding="utf-8")
-        return report_export.cached(run, view, _report_boot(run, view), script)
+        return report_export.cached(run, view, _report_boot(run, view), script, medians=medians)
 
     def _export_name(run, view):
         return f"{_download_name(run['name'])}_report_K{view['k']}{'-chosen' if view['chosen'] else ''}.html"
 
     def _send_export(run, view):
-        doc = _export_doc(run, view)
+        doc = _export_doc(run, view, medians=request.args.get("medians") != "0")
         return Response(doc, mimetype="text/html", headers={
             "Content-Disposition": f'attachment; filename="{_export_name(run, view)}"'})
 
@@ -1383,6 +1385,25 @@ def _register_routes(app):
         if data is None:
             abort(404)
         return Response(data, mimetype="application/json", headers={"Content-Encoding": "gzip"})
+
+    @app.get("/api/cluster/<int:run_id>/medians")
+    def api_cluster_medians(run_id):
+        """The report's "Cluster median properties" at one K: each cluster's median ranks and values and
+        its most typical event with its signal (report_views.cluster_medians)."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        if run["status"] != "done":
+            abort(404)
+        try:
+            k = int(request.args.get("k") or run["final_k"])
+        except ValueError:
+            return jsonify({"error": "bad K"}), 400
+        try:
+            if k not in RV.sweep_ks(run):
+                return jsonify({"error": f"no clusters at K = {k} for this run"}), 404
+            return jsonify(RV.cluster_medians(run, k))
+        except (RV.SweepUnavailable, KeyError) as e:
+            return jsonify({"error": str(e)}), 409
 
     @app.get("/api/cluster/<int:run_id>/explore")
     def api_cluster_explore(run_id):

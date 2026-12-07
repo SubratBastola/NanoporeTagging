@@ -74,11 +74,23 @@
     '.nt-ev-warn{color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:4px 6px;margin-top:6px}' +
     '.nt-ev-nav{display:flex;align-items:center;gap:6px;margin:6px 0}.nt-ev-nav button{padding:2px 9px;cursor:pointer}' +
     '.nt-ev-view{margin-top:4px}.nt-ev-view.off{opacity:.45;pointer-events:none}' +
-    '.nt-ev-hint{color:#6b7280;margin-top:4px}' +
+    '.nt-med h2 .nt-med-toggle{font-size:13px;font-weight:500;margin-left:14px;cursor:pointer;color:#374151}' +
+    '.nt-med-overlay{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:8px 0 14px}' +
+    '.nt-med-legend{font-size:12.5px;line-height:1.7}.nt-med-n{color:#6b7280;font-size:11.5px}' +
+    '.nt-med-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(305px,1fr));gap:14px}' +
+    '.nt-med-card{border:1px solid #e5e7eb;border-radius:8px;padding:8px;break-inside:avoid;page-break-inside:avoid}' +
+    '.nt-med-title{font-weight:600;font-size:13px;margin-bottom:4px}' +
+    '.nt-med-card canvas{display:block;margin:4px 0;border:1px solid #f1f5f9;border-radius:6px}' +
+    '.nt-med-table{border-collapse:collapse;font-size:11.5px;width:100%;margin:4px 0}' +
+    '.nt-med-table th,.nt-med-table td{border-bottom:1px solid #f1f5f9;padding:2px 4px;text-align:left}' +
+    '.nt-med-table td:last-child,.nt-med-table th:last-child{text-align:right;font-variant-numeric:tabular-nums}' +
+    '.nt-med-exh{font-size:11.5px;color:#374151;margin-top:6px}' +
+    '.nt-ev-tip{color:#6b7280;font-size:12.5px;text-align:center;margin:4px 0 2px}' +
+    '.nt-ev-panel label.nt-ev-ll{display:block;margin-bottom:4px}' +
     '.nt-export{margin-left:8px;font-size:13px;padding:6px 12px}' +
     '.nt-ev-radar{width:290px;height:270px;display:block;margin:6px 0;border:1px solid #e5e7eb;border-radius:6px}' +
     '.nt-ev-panel label.nt-ev-rl{display:block;margin-top:2px}' +
-    '@media print{.nt-edit,.nt-tool,.nt-toolbar,.nt-banner,.nt-panel,.nt-ev-panel{display:none !important}' +
+    '@media print{.nt-med-off,.nt-med-toggle{display:none !important}.nt-edit,.nt-tool,.nt-toolbar,.nt-banner,.nt-panel,.nt-ev-panel,.nt-ev-tip{display:none !important}' +
     '#nt-print-3d.nt-ready{display:block !important}#explorer3d-print-img.nt-hide{display:none !important}}';
   document.head.appendChild(css);
 
@@ -591,11 +603,20 @@
     var host = gd.parentNode, wrap = document.createElement('div');
     wrap.className = 'nt-ev-wrap';
     host.parentNode.insertBefore(wrap, host);
-    host.classList.add('nt-ev-plot');
-    wrap.appendChild(host);
+    var col = document.createElement('div');             // the plot, and under it how to keep an event
+    col.className = 'nt-ev-plot';
+    wrap.appendChild(col);
+    col.appendChild(host);
+    var tip = document.createElement('div');
+    tip.className = 'nt-ev-tip';
+    tip.textContent = 'Click a point to keep its event in the panel; \u25C0 \u25B6 then step through its cluster.';
+    col.appendChild(tip);
     var P = document.createElement('div');
     P.className = 'nt-ev-panel';
-    P.innerHTML = '<label><input type="checkbox" class="nt-ev-show"> Show graph</label>' +
+    P.innerHTML = '<label class="nt-ev-ll" title="Ticked: the panel follows the mouse. Clicking a point unticks it ' +
+      'and keeps that event; tick it again (or press Esc) to follow the mouse again."><input type="checkbox" ' +
+      'class="nt-ev-live"> Live preview</label>' +
+      '<label><input type="checkbox" class="nt-ev-show"> Show graph</label>' +
       '<canvas class="nt-ev-canvas"></canvas>' +
       '<label class="nt-ev-rl" title="Every feature of the event as its rank among all events of the run ' +
       '(centre = lowest, edge = highest); dashed: the median ranks of its cluster"><input type="checkbox" ' +
@@ -603,10 +624,16 @@
       '<div class="nt-ev-info"></div><div class="nt-ev-extra"></div>' +
       '<div class="nt-ev-nav" style="display:none"><button type="button" class="nt-ev-prev">◀</button>' +
       '<span class="nt-ev-pos"></span><button type="button" class="nt-ev-next">▶</button></div>' +
-      (EXPORT ? '' : '<a class="nt-tool nt-ev-view off" target="_blank">View in Tagger</a>') +
-      '<div class="nt-ev-hint">Hover a point to preview its event; click it to keep it here (Esc lets go).</div>';
+      (EXPORT ? '' : '<a class="nt-tool nt-ev-view off" target="_blank">View in Tagger</a>');
     wrap.appendChild(P);
-    var st = evPanels[id] = {id: id, gd: gd, P: P, pin: null, cur: null, timer: null, ctl: null, ring: null};
+    var st = evPanels[id] = {id: id, gd: gd, P: P, pin: null, cur: null, timer: null, ctl: null, ring: null, live: true};
+    var lv = P.querySelector('.nt-ev-live');
+    lv.checked = true;
+    lv.onchange = function () {
+      if (lv.checked) { st.live = true; pinTo(st, null); return; }
+      st.live = false;                                   // unticked by hand: keep the event shown now, if any
+      if (st.cur && !st.pin) pinTo(st, st.cur); else renderPanel(st);
+    };
     var cb = P.querySelector('.nt-ev-show');
     cb.checked = showGraph;
     cb.onchange = function () {
@@ -631,7 +658,7 @@
     P.querySelector('.nt-ev-prev').onclick = function () { step(st, -1); };
     P.querySelector('.nt-ev-next').onclick = function () { step(st, 1); };
     gd.on('plotly_hover', function (d) {
-      if (!showGraph || st.pin || !d || !d.points || !d.points.length) return;
+      if (!showGraph || !st.live || st.pin || !d || !d.points || !d.points.length) return;
       var p = d.points[0];
       var c = clusterOfTrace(gd, p.curveNumber);
       if (c == null) return;
@@ -668,7 +695,10 @@
   }
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    Object.keys(evPanels).forEach(function (k) { if (evPanels[k].pin) pinTo(evPanels[k], null); });
+    Object.keys(evPanels).forEach(function (k) {
+      var st = evPanels[k];
+      if (st.pin || !st.live) { st.live = true; pinTo(st, null); }
+    });
   });
   function keyOf(t) { return t.k + ':' + t.c + ':' + t.j; }
 
@@ -830,6 +860,7 @@
   function pinTo(st, t) {
     ring(st, t);
     st.pin = t;
+    if (t) st.live = false;                              // a kept event: the panel stops following the mouse
     if (t) show(st, t); else renderPanel(st);
   }
   function step(st, dir) {
@@ -864,13 +895,12 @@
     var P = st.P, t = st.pin || st.cur, d = t ? evCache[keyOf(t)] : null;
     var cv = P.querySelector('.nt-ev-canvas'), info = P.querySelector('.nt-ev-info'),
         extra = P.querySelector('.nt-ev-extra'), nav = P.querySelector('.nt-ev-nav'),
-        view = P.querySelector('.nt-ev-view') || document.createElement('a'), hint = P.querySelector('.nt-ev-hint');
+        view = P.querySelector('.nt-ev-view') || document.createElement('a');
+    P.querySelector('.nt-ev-live').checked = st.live;
     var drawGraph = showGraph && t, rc = P.querySelector('.nt-ev-radar'), drawRadar = showRadar && t;
     cv.style.display = drawGraph ? 'block' : 'none';
     rc.style.display = drawRadar ? 'block' : 'none';
     P.querySelector('.nt-ev-rl').style.display = t ? 'block' : 'none';
-    hint.textContent = showGraph ? 'Hover a point to preview its event; click it to keep it here (Esc lets go).'
-                                 : 'Click a point to see its event here (Esc lets go).';
     info.style.display = t ? 'block' : 'none';
     nav.style.display = st.pin ? 'flex' : 'none';
     if (!st.pin) P.querySelector('.nt-ev-pos').textContent = '';
@@ -963,7 +993,17 @@
     ctx.fillStyle = '#374151'; ctx.fillText('this event', 22, 259);
     ctx.strokeStyle = '#6b7280'; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(80, 256); ctx.lineTo(96, 256);
     ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillText('cluster median', 100, 259);
+    var x = 100, lab = 'cluster median of ';
+    ctx.fillText(lab, x, 259);
+    x += ctx.measureText(lab).width + 1;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x + 4, 255.5, 3.5, 0, 2 * Math.PI); ctx.fill();
+    x += 11;
+    var name = head(d.k, d.cluster), room = 286 - x;
+    if (ctx.measureText(name).width > room) {
+      while (name.length > 2 && ctx.measureText(name + '\u2026').width > room) name = name.slice(0, -1);
+      name += '\u2026';
+    }
+    ctx.fillStyle = '#374151'; ctx.fillText(name, x, 259);
     ctx.fillStyle = '#6b7280'; ctx.fillText('rank among the run\u2019s events: centre lowest, edge highest', 8, 12);
   }
   // the event as tagged: one row per channel (optical, optical ref, electrical), its span shaded in the
@@ -1036,6 +1076,176 @@
     var sel = document.getElementById('k-select');
     if (sel) { sel.value = m[1]; if (typeof window.updateExploreK === 'function') window.updateExploreK(); }
     window.showReportTab('explore');
+  }
+
+  // ---------------------------------------------------------------- Cluster median properties
+  // At the end of the Report tab (at the report's K) and of Explore other K (at the K chosen there): an
+  // overlay radar of every cluster's median ranks, then per cluster its median radar, its median feature
+  // values and its most typical event (closest to the median ranks). "Show" off hides the section, leaves
+  // it out of the PDF and of Download HTML.
+  var MED_KEY = 'nanotag-show-medians', showMed = true, MED = {}, medSecs = [];
+  try { showMed = window.localStorage.getItem(MED_KEY) !== '0'; } catch (e) {}
+  function loadMedians(k) {
+    if (EXPORT) {
+      var d = DATA.medians && DATA.medians[String(k)];
+      return d ? Promise.resolve(d) : Promise.reject(new Error('not in this copy of the report'));
+    }
+    if (!MED[k]) {
+      MED[k] = fetch((URLS.medians || ('/api/cluster/' + R.run_id + '/medians')) + '?k=' + k, {credentials: 'same-origin'})
+        .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; }); })
+        .catch(function (e) { delete MED[k]; throw e; });
+    }
+    return MED[k];
+  }
+  function rgbaOf(col, a) {
+    var h = String(col).replace('#', '');
+    return 'rgba(' + parseInt(h.slice(0, 2), 16) + ',' + parseInt(h.slice(2, 4), 16) + ',' + parseInt(h.slice(4, 6), 16) + ',' + a + ')';
+  }
+  // a radar of ranks 0..1 on a W x H canvas; series: [{vals, color, fill}]
+  function radarOn(cv, W, H, feats, series) {
+    var ctx = cv.getContext('2d'), r = window.devicePixelRatio || 1;
+    cv.width = W * r; cv.height = H * r; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    ctx.setTransform(r, 0, 0, r, 0, 0);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    var n = feats.length;
+    if (!n) return;
+    var cx = W / 2, cy = H / 2 + 4, R0 = Math.min(W, H) / 2 - 46;
+    var ang = function (i) { return -Math.PI / 2 + 2 * Math.PI * i / n; };
+    var P = function (i, v) { return [cx + Math.cos(ang(i)) * R0 * v, cy + Math.sin(ang(i)) * R0 * v]; };
+    ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1;
+    [0.25, 0.5, 0.75, 1].forEach(function (q) {
+      ctx.beginPath();
+      for (var i = 0; i <= n; i++) { var p = P(i % n, q); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }
+      ctx.stroke();
+    });
+    ctx.fillStyle = '#374151'; ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    for (var i = 0; i < n; i++) {
+      var e = P(i, 1);
+      ctx.strokeStyle = '#e5e7eb'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(e[0], e[1]); ctx.stroke();
+      var lp = P(i, 1.12), c = Math.cos(ang(i)), txt = String(feats[i]).slice(0, 14), w = ctx.measureText(txt).width;
+      var x0 = Math.abs(c) < 0.25 ? lp[0] - w / 2 : (c > 0 ? lp[0] : lp[0] - w);
+      ctx.fillText(txt, Math.max(3, Math.min(W - 3 - w, x0)), lp[1]);
+    }
+    series.forEach(function (s) {
+      var pts = [];
+      (s.vals || []).forEach(function (v, i) { if (v !== null && v !== undefined) pts.push(P(i, v)); });
+      if (!pts.length) return;
+      ctx.beginPath();
+      pts.forEach(function (p, j) { if (j) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+      ctx.closePath();
+      if (s.fill) { ctx.fillStyle = rgbaOf(s.color, 0.22); ctx.fill(); }
+      ctx.strokeStyle = s.color; ctx.lineWidth = s.fill ? 1.6 : 2; ctx.stroke();
+      pts.forEach(function (p) { ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(p[0], p[1], 2.3, 0, 2 * Math.PI); ctx.fill(); });
+    });
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#6b7280'; ctx.font = '9.5px sans-serif';
+    ctx.fillText('median rank among the run’s events: centre lowest, edge highest', 6, 12);
+  }
+  function medSection(tab, kOf, where) {
+    var host = document.getElementById(tab);
+    if (!host || (EXPORT && !DATA.medians)) return;
+    var sec = document.createElement('div');
+    sec.className = 'nt-med'; sec.dataset.where = where;
+    var h = document.createElement('h2');
+    h.appendChild(document.createTextNode('Cluster median properties'));
+    var lab = document.createElement('label');
+    lab.className = 'nt-med-toggle';
+    lab.title = 'Untick to hide this section; it is then also left out of Save as PDF' + (EXPORT ? '.' : ' and of Download HTML.');
+    lab.innerHTML = '<input type="checkbox" class="nt-med-show"> Show';
+    h.appendChild(lab);
+    var body = document.createElement('div');
+    body.className = 'card nt-med-body';
+    sec.appendChild(h); sec.appendChild(body);
+    host.appendChild(sec);
+    var st = {sec: sec, body: body, kOf: kOf, drawn: null};
+    var cb = lab.querySelector('input');
+    cb.checked = showMed;
+    cb.onchange = function () {
+      showMed = cb.checked;
+      try { window.localStorage.setItem(MED_KEY, showMed ? '1' : '0'); } catch (e) {}
+      medSecs.forEach(function (x) { x.sec.querySelector('.nt-med-show').checked = showMed; drawMed(x); });
+      exportHref();
+    };
+    medSecs.push(st);
+    drawMed(st);
+  }
+  function drawMed(st) {
+    st.sec.classList.toggle('nt-med-off', !showMed);
+    st.body.style.display = showMed ? '' : 'none';
+    if (!showMed) return;
+    var k = st.kOf();
+    if (k == null) return;
+    var want = k + '|' + JSON.stringify(names[String(k)] || {}) + '|' + paletteFor(k).join();
+    if (st.drawn === want) return;
+    st.drawn = want;
+    st.body.innerHTML = '<div class="nt-note">Loading the clusters at K = ' + k + '…</div>';
+    loadMedians(k).then(function (d) {
+      if (st.drawn !== want) return;
+      fillMed(st, d);
+    }, function (e) {
+      st.drawn = null;
+      st.body.innerHTML = '<div class="nt-note">Not available: ' + esc(e.message) + '</div>';
+    });
+  }
+  function fmtV(v) { return (v === null || v === undefined) ? '-' : String(parseFloat(Number(v).toPrecision(4))); }
+  function fillMed(st, d) {
+    var k = d.k, B = st.body;
+    B.innerHTML = '';
+    var note = document.createElement('div'); note.className = 'nt-note';
+    note.textContent = 'K = ' + k + '. Each radar shows the median rank of every feature among all ' + d.n +
+      ' events of the run (centre lowest, edge highest). The example under it is the cluster’s most typical ' +
+      'event: the one whose ranks are closest to the cluster’s median ranks.';
+    B.appendChild(note);
+    // all clusters in one radar
+    var ov = document.createElement('div'); ov.className = 'nt-med-overlay';
+    var cv = document.createElement('canvas'); ov.appendChild(cv);
+    var leg = document.createElement('div'); leg.className = 'nt-med-legend';
+    d.clusters.forEach(function (c) {
+      var row = document.createElement('div');
+      row.innerHTML = '<span class="nt-dot" style="background:' + colorOf(k, c.c) + '"></span>' +
+        esc(label(k, c.c)).replace(/\n/g, '<br>') + ' <span class="nt-med-n">(n=' + c.n + ', ' + c.pct + '%)</span>';
+      leg.appendChild(row);
+    });
+    ov.appendChild(leg);
+    B.appendChild(ov);
+    radarOn(cv, 420, 360, d.features, d.clusters.map(function (c) { return {vals: c.rank, color: colorOf(k, c.c), fill: false}; }));
+    var grid = document.createElement('div'); grid.className = 'nt-med-grid';
+    d.clusters.forEach(function (c) {
+      var card = document.createElement('div'); card.className = 'nt-med-card';
+      var t = document.createElement('div'); t.className = 'nt-med-title';
+      t.innerHTML = '<span class="nt-dot" style="background:' + colorOf(k, c.c) + '"></span>' +
+        esc(label(k, c.c)).replace(/\n/g, '<br>') + ' <span class="nt-med-n">n=' + c.n + ' (' + c.pct + '%)</span>';
+      card.appendChild(t);
+      var rc = document.createElement('canvas'); card.appendChild(rc);
+      radarOn(rc, 290, 250, d.features, [{vals: c.rank, color: colorOf(k, c.c), fill: true}]);
+      var tb = document.createElement('table'); tb.className = 'nt-med-table';
+      tb.innerHTML = '<tr><th>feature</th><th>median</th></tr>' + d.features.map(function (f, i) {
+        return '<tr><td>' + esc(d.feature_labels[i] || f) + '</td><td>' + fmtV(c.value[i]) + '</td></tr>';
+      }).join('');
+      card.appendChild(tb);
+      var ex = document.createElement('div'); ex.className = 'nt-med-ex';
+      if (c.example && c.example.trace) {
+        var h = document.createElement('div'); h.className = 'nt-med-exh';
+        h.textContent = 'Most typical event: event ' + c.example.event.event_no + ' · ' + c.example.event.file_name;
+        ex.appendChild(h);
+        var ec = document.createElement('canvas'); ec.className = 'nt-ev-canvas'; ex.appendChild(ec);
+        drawEvent(ec, {trace: expandTrace(c.example.trace), status: 'ok', k: k, cluster: c.c});
+      } else {
+        ex.innerHTML = '<div class="nt-note">No example event available' + (c.n ? '' : ' (empty cluster)') + '.</div>';
+      }
+      card.appendChild(ex);
+      grid.appendChild(card);
+    });
+    B.appendChild(grid);
+  }
+  function exportHref() {
+    var a = document.getElementById('nt-export-btn');
+    if (a && URLS.export) a.href = URLS.export + (showMed ? '' : '?medians=0');
+  }
+  function setupMedians() {
+    medSection('tab-report', function () { return VK; }, 'report');
+    medSection('tab-explore', exploreK, 'explore');
+    exportHref();
   }
 
   // ---------------------------------------------------------------- 🎨 Reassign colors
@@ -1148,6 +1358,7 @@
   }
   function drawAll() {
     drawKbreak(); drawExplore(); drawFigs(); drawPlots();
+    medSecs.forEach(drawMed);
     Object.keys(evPanels).forEach(function (k) { renderPanel(evPanels[k]); });
   }
 
@@ -1156,7 +1367,9 @@
     window.updateExploreK = function () {
       var r = origK.apply(this, arguments);
       drawExplore();
-      if (evPanels.exploreK3d && evPanels.exploreK3d.pin) pinTo(evPanels.exploreK3d, null);
+      medSecs.forEach(drawMed);
+      var ek = evPanels.exploreK3d;
+      if (ek && (ek.pin || !ek.live)) { ek.live = true; pinTo(ek, null); }
       return r;
     };
   }
@@ -1181,7 +1394,7 @@
   function start() {
     markSample();
     if (!EXPORT) reportTools();
-    exploreTools(); chosenBanner(); exportButton();
+    exploreTools(); chosenBanner(); exportButton(); setupMedians();
     setupEventPanel('explorer3d'); setupEventPanel('exploreK3d');
     drawAll(); openFromHash();
     if (showGraph) setTimeout(prefetch, 300);

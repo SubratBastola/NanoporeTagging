@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.19.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.20.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.19.tar.gz
-cd nanotag-0.1.19
+tar xzf nanotag-0.1.20.tar.gz
+cd nanotag-0.1.20
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -305,15 +305,17 @@ Outputs:
     its recommended report are not changed.
   - **The event behind a point.** Beside both 3D plots a panel shows the event under the mouse: the
     signal around it on the Optical, OpticalRe and electrical channels with its landmarks (O1–O3,
-    R1–R3, E1–E4), its file, row and the feature values that were clustered. Clicking a point keeps it
-    there (it is drawn as a ring; Esc lets go) and **◀ ▶** step through the events of its cluster.
+    R1–R3, E1–E4), its file, row and the feature values that were clustered. **Live preview** (top of
+    the panel, ticked by default) means the panel follows the mouse. Clicking a point unticks it and keeps
+    that event (drawn as a ring); **◀ ▶** then step through the events of its cluster. Ticking Live
+    preview again, or Esc, goes back to following the mouse. The line under each plot says how.
     **Show graph** (ticked by default) turns the preview off: then hovering does nothing and a click
     shows the details without the graph. While it is on, the previews of all the run's events are
     downloaded in the background when the report opens (a few MB for a large run, made once on the
     server and kept by the browser), so hovering is instant; editing or deleting one of the run's events
     makes them again. A rotation that starts on a point does not keep it; only a click does. **Show radar** adds a radar plot of every feature of the event,
     as its rank among all events of the run (centre lowest, edge highest), with the cluster's median
-    ranks dashed for comparison. Tooltips show the point's values on the three axes chosen. If the event
+    ranks dashed for comparison (its legend names the cluster, with its color). Tooltips show the point's values on the three axes chosen. If the event
     was edited or deleted after the run, the panel says so. Both settings are remembered by the browser.
   - **View in Tagger** opens the **cluster view** in a new tab: the Tagger with all files of the event's
     experiment, centred on that event, every event banded in its cluster's color (gray: not clustered),
@@ -327,10 +329,19 @@ Outputs:
     leaves out the landmark markers (O1–O3, R1–R3, E1–E4) and says so under the plot; they come back when
     you zoom in. Drawing thousands of markers was what made zooming and panning slow. The cluster view uses the Tagger's own code, and the editing Tagger is unchanged
     (`tests/tagger_fingerprint.py` compares it with an earlier release, page, callbacks and drawings).
+  - **Cluster median properties** (at the end of the Report tab, at the report's K, and at the end of
+    Explore other K, at the K chosen there). One radar shows every cluster's median ranks together, in
+    the cluster colors. Then a card per cluster: its median radar (the median rank of each feature among
+    all events of the run), a table of its median feature values in their units, and its **most typical
+    event** with its signal and landmarks: the event whose ranks are closest to the cluster's median
+    ranks (events edited or deleted after the run are passed over). The **Show** box next to the title
+    (ticked by default, remembered by the browser) hides the section; unticked, it is also left out of
+    Save as PDF and of Download HTML. In the PDF a card is never split across pages.
   - **⬇ Download HTML** (next to Save as PDF) saves the report as **one HTML file** to send to people
     without a NanoTag account. It opens from disk in any recent browser (Chrome, Edge, Firefox, Safari
     from 2023 on) with no server: the cluster names and colors, the figures, both 3D plots with their
     axis choices, Explore other K at every K, and the event panel (signal preview, radar, ◀ ▶) all work.
+    It includes Cluster median properties at every K, unless that section's Show box is unticked.
     It leaves out what needs the server or is for the lab only: the ✎ pencils, Reassign colors, View in
     Tagger, links to other reports and downloads; no user names are in it. ABF file names and event
     numbers stay. The file is drawn at the K of the report it was downloaded from (a chosen-K report

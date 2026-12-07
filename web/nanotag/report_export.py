@@ -6,7 +6,8 @@ copy saved by the browser opens blank. The exported file carries everything insi
   * the report as clustering.py wrote it (its own copy of plotly.js included), at the K being viewed;
   * the cluster names and colors, and the figures redrawn with them;
   * the Explore-other-K data (every K of the run's sweep), so its K choice and axis choices work;
-  * the preview (three channels and landmarks) and radar of every event, gzipped inside the page.
+  * the preview (three channels and landmarks) and radar of every event, gzipped inside the page;
+  * the Cluster median properties at every K (unless left out).
 
 Left out: everything that needs the server or is for the lab only (renaming, Reassign colors, View in
 Tagger, links to other reports and downloads) and anything that names a user. ABF file names and event
@@ -49,12 +50,24 @@ def _pack(items):
     return base64.b64encode(gzip.compress(raw, 9)).decode("ascii")
 
 
-def build(run, view, boot, script):
+def _medians(run, k, ks):
+    out = {}
+    for kk in sorted(set(ks) | {k}):
+        try:
+            out[str(kk)] = RV.cluster_medians(run, kk)
+        except (RV.SweepUnavailable, KeyError, OSError, ValueError) as e:
+            log.warning("run %s: export without the medians at K = %s: %s", run["id"], kk, e)
+    return out
+
+
+def build(run, view, boot, script, medians=True):
     """The exported HTML (str). `boot` is the report page's own NANOTAG_REPORT (names, colors, figures,
-    palette, Ks); `script` is report_names.js."""
+    palette, Ks); `script` is report_names.js; medians=False leaves out Cluster median properties."""
     doc = Path(view["report"]).read_text(encoding="utf-8", errors="replace")
     k = int(view["k"])
-    data = {"explore": None, "manifest": None, "previews": None, "previews_note": ""}
+    data = {"explore": None, "manifest": None, "previews": None, "previews_note": "", "medians": None}
+    if medians:
+        data["medians"] = _medians(run, k, RV.sweep_ks(run))
     try:
         data["explore"] = RV.explore_payload(RV.load_sweep(run))
     except RV.SweepUnavailable as e:
@@ -87,20 +100,21 @@ def build(run, view, boot, script):
     return doc[:i] + extra + doc[i:] if i >= 0 else doc + extra
 
 
-def cached(run, view, boot, script):
+def cached(run, view, boot, script, medians=True):
     """build(), kept as nanotag_previews/<stamp>/export_K<k>_<hash>.html while nothing it shows changes."""
     stamp = RV.preview_stamp(run)
     key = json.dumps([cfg().VERSION, stamp, int(view["k"]), str(view["report"]), boot.get("names"),
-                      boot.get("colors"), hashlib.sha1(script.encode()).hexdigest()], sort_keys=True, default=str)
+                      boot.get("colors"), hashlib.sha1(script.encode()).hexdigest(), bool(medians)],
+                     sort_keys=True, default=str)
     h = hashlib.sha1(key.encode()).hexdigest()[:12]
     d = Path(run["out_dir"]) / "nanotag_previews" / stamp
-    f = d / f"export_K{int(view['k'])}_{h}.html"
+    f = d / f"export_K{int(view['k'])}{'' if medians else 'm0'}_{h}.html"
     if f.exists():
         return f.read_text(encoding="utf-8")
-    doc = build(run, view, boot, script)
+    doc = build(run, view, boot, script, medians)
     try:
         d.mkdir(parents=True, exist_ok=True)
-        for old in d.glob(f"export_K{int(view['k'])}_*.html"):
+        for old in d.glob(f"export_K{int(view['k'])}{'' if medians else 'm0'}_*.html"):
             old.unlink(missing_ok=True)
         tmp = f.with_name(f.name + f".tmp{os.getpid()}")
         tmp.write_text(doc, encoding="utf-8")
