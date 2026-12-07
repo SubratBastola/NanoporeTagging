@@ -1098,12 +1098,9 @@ def _register_routes(app):
         from . import report_views as RV
         return {"k": int(k), "report": RV.chosen_dir(run, k) / "cluster_report.html", "chosen": True}
 
-    def _serve_report(run, view):
+    def _report_boot(run, view):
+        """What report_names.js needs on a report page (window.NANOTAG_REPORT)."""
         from . import report_views as RV
-        p = Path(view["report"])
-        if not p.exists():
-            abort(404)
-        doc = _share_plotly(p.read_text(encoding="utf-8", errors="replace"))
         names, colors = _cluster_names(run["id"]), RV.run_colors(run["id"])
         rid, k = run["id"], view["k"]
         from . import vendor
@@ -1125,8 +1122,17 @@ def _register_routes(app):
                          "zip": (url_for("cluster_k_zip", run_id=rid, k=k) if view["chosen"]
                                  else url_for("cluster_zip", run_id=rid)),
                          "labels": (url_for("cluster_k_labels_csv", run_id=rid, k=k) if view["chosen"]
-                                    else url_for("cluster_labels_csv", run_id=rid))}}
-        boot = json.dumps(boot).replace("</", "<\\/")
+                                    else url_for("cluster_labels_csv", run_id=rid)),
+                         "export": (url_for("cluster_k_export", run_id=rid, k=k) if view["chosen"]
+                                    else url_for("cluster_export", run_id=rid))}}
+        return boot
+
+    def _serve_report(run, view):
+        p = Path(view["report"])
+        if not p.exists():
+            abort(404)
+        doc = _share_plotly(p.read_text(encoding="utf-8", errors="replace"))
+        boot = json.dumps(_report_boot(run, view)).replace("</", "<\\/")
         extra = (f"<script>window.NANOTAG_REPORT = {boot};</script>\n"
                  f"<script src=\"{url_for('static', filename='report_names.js', v=c.VERSION)}\"></script>\n")
         i = doc.rfind("</body>")
@@ -1156,6 +1162,45 @@ def _register_routes(app):
                             f"{_html.escape(str(e))}.</p>", status=409, mimetype="text/html")
         return _serve_report(run, _report_view(run, k))
 
+    def _export_doc(run, view):
+        """The report at this view as one HTML file for people without an account (report_export)."""
+        from . import report_export
+        if not Path(view["report"]).exists():
+            abort(404)
+        script = (Path(app.static_folder) / "report_names.js").read_text(encoding="utf-8")
+        return report_export.cached(run, view, _report_boot(run, view), script)
+
+    def _export_name(run, view):
+        return f"{_download_name(run['name'])}_report_K{view['k']}{'-chosen' if view['chosen'] else ''}.html"
+
+    def _send_export(run, view):
+        doc = _export_doc(run, view)
+        return Response(doc, mimetype="text/html", headers={
+            "Content-Disposition": f'attachment; filename="{_export_name(run, view)}"'})
+
+    def _zip_export(run, view):
+        """The exported report for a ZIP download, or None (the ZIP is still sent without it)."""
+        try:
+            return _export_doc(run, view) if Path(view["report"]).exists() else None
+        except Exception:           # noqa: BLE001
+            app.logger.exception("run %s: report export for the ZIP failed", run["id"])
+            return None
+
+    @app.get("/cluster/<int:run_id>/report/export.html")
+    def cluster_export(run_id):
+        run = _run_or_404(run_id)
+        if run["status"] != "done":
+            abort(404)
+        return _send_export(run, _report_view(run))
+
+    @app.get("/cluster/<int:run_id>/report/k/<int:k>/export.html")
+    def cluster_k_export(run_id, k):
+        run = _run_or_404(run_id)
+        if k == int(run["final_k"] or 0):
+            return redirect(url_for("cluster_export", run_id=run_id))
+        _chosen_or_404(run, k)
+        return _send_export(run, _report_view(run, k))
+
     def _chosen_or_404(run, k):
         from . import report_views as RV
         if run["status"] != "done" or k == int(run["final_k"] or 0) or not RV.chosen_ready(run, k):
@@ -1171,6 +1216,10 @@ def _register_routes(app):
             for p in sorted(d.rglob("*")):
                 if p.is_file() and p.name != "nanotag_chosen.json":
                     yield str(p.relative_to(d)), p.read_bytes()
+            if doc is not None:
+                yield _export_name(run, view), doc.encode("utf-8")
+        view = _report_view(run, k)
+        doc = _zip_export(run, view)
         return Response(stream_with_context(stream_zip(entries())), mimetype="application/zip",
                         headers={"Content-Disposition":
                                  f'attachment; filename="{_download_name(run["name"])}_clustering_K{k}-chosen.zip"'})
@@ -1355,8 +1404,12 @@ def _register_routes(app):
 
         def entries():
             for p in sorted(d.rglob("*")):
-                if p.is_file():
+                if p.is_file() and "nanotag_previews" not in p.relative_to(d).parts:
                     yield str(p.relative_to(d)), p.read_bytes()
+            if doc is not None:
+                yield _export_name(run, view), doc.encode("utf-8")
+        view = _report_view(run)
+        doc = _zip_export(run, view) if run["status"] == "done" else None
         return Response(stream_with_context(stream_zip(entries())), mimetype="application/zip",
                         headers={"Content-Disposition":
                                  f'attachment; filename="{_download_name(run["name"])}_clustering.zip"'})

@@ -27,6 +27,8 @@
   var names = R.names || {}, colors = R.colors || {}, figs = R.figs || {};
   var VK = R.final_k;                         // the K this report page is drawn at
   var URLS = R.urls || {};
+  // an exported copy (report_export.py): no server, so everything comes from R.data and nothing is edited
+  var EXPORT = !!R.export, DATA = R.data || {};
   var PAL = (R.palette && R.palette.length) ? R.palette : ['#E31A1C', '#1F4FE0', '#158000', '#8E24AA', '#000000',
     '#FF7F00', '#E619D6', '#8B4513', '#D4A600', '#39B300'];
   var CHOICES = PAL.concat(['#00A6A6', '#7F7F7F']);
@@ -73,6 +75,7 @@
     '.nt-ev-nav{display:flex;align-items:center;gap:6px;margin:6px 0}.nt-ev-nav button{padding:2px 9px;cursor:pointer}' +
     '.nt-ev-view{margin-top:4px}.nt-ev-view.off{opacity:.45;pointer-events:none}' +
     '.nt-ev-hint{color:#6b7280;margin-top:4px}' +
+    '.nt-export{margin-left:8px;font-size:13px;padding:6px 12px}' +
     '.nt-ev-radar{width:290px;height:270px;display:block;margin:6px 0;border:1px solid #e5e7eb;border-radius:6px}' +
     '.nt-ev-panel label.nt-ev-rl{display:block;margin-top:2px}' +
     '@media print{.nt-edit,.nt-tool,.nt-toolbar,.nt-banner,.nt-panel,.nt-ev-panel{display:none !important}' +
@@ -132,8 +135,10 @@
     dot.className = 'nt-dot'; dot.style.background = colorOf(k, c);
     td.appendChild(dot);
     td.appendChild(document.createTextNode(head(k, c) + (tail || '')));
-    td.appendChild(pencil(td, k, c, 1, tail));
-    td.appendChild(pencil(td, k, c, 2, tail));
+    if (!EXPORT) {
+      td.appendChild(pencil(td, k, c, 1, tail));
+      td.appendChild(pencil(td, k, c, 2, tail));
+    }
     extra(k, c).forEach(function (line) {
       var d = document.createElement('div'); d.className = 'nt-line'; d.textContent = line; td.appendChild(d);
     });
@@ -462,8 +467,7 @@
     a.id = 'nt-report-k'; a.className = 'nt-tool'; a.target = '_blank'; a.style.marginLeft = '8px';
     a.title = 'The whole report (K Selection, Sankey, K Breakdown, figures, 3D Explorer, PDF) and its downloads, ' +
       'drawn at this K. Made the first time it is opened (a few seconds).';
-    bar.appendChild(cb); bar.appendChild(a);
-    sel.parentNode.appendChild(bar);
+    if (!EXPORT) { bar.appendChild(cb); bar.appendChild(a); sel.parentNode.appendChild(bar); }
     var gd = document.getElementById('exploreK3d');
     if (gd && typeof FEATURES_3D === 'object' && FEATURES_3D.length) {
       var ax = document.createElement('div');
@@ -490,8 +494,9 @@
     exLoading = true;
     var note = document.getElementById('nt-ex-note');
     if (note) note.textContent = 'Loading the events for the axis choices…';
-    fetch(URLS.explore || ('/api/cluster/' + R.run_id + '/explore'), {credentials: 'same-origin'})
-      .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; }); })
+    (EXPORT ? (DATA.explore ? Promise.resolve(DATA.explore) : Promise.reject(new Error('not in this copy')))
+            : fetch(URLS.explore || ('/api/cluster/' + R.run_id + '/explore'), {credentials: 'same-origin'})
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; }); }))
       .then(function (d) {
         var gd = document.getElementById('exploreK3d');
         // the plot's points must be exactly these events, cluster by cluster, at every K
@@ -598,7 +603,7 @@
       '<div class="nt-ev-info"></div><div class="nt-ev-extra"></div>' +
       '<div class="nt-ev-nav" style="display:none"><button type="button" class="nt-ev-prev">◀</button>' +
       '<span class="nt-ev-pos"></span><button type="button" class="nt-ev-next">▶</button></div>' +
-      '<a class="nt-tool nt-ev-view off" target="_blank">View in Tagger</a>' +
+      (EXPORT ? '' : '<a class="nt-tool nt-ev-view off" target="_blank">View in Tagger</a>') +
       '<div class="nt-ev-hint">Hover a point to preview its event; click it to keep it here (Esc lets go).</div>';
     wrap.appendChild(P);
     var st = evPanels[id] = {id: id, gd: gd, P: P, pin: null, cur: null, timer: null, ctl: null, ring: null};
@@ -669,9 +674,11 @@
 
   // ---- previews of every event of the run, downloaded in the background while "Show graph" is on
   var PV = {man: null, manP: null, items: {}, parts: {}, inflight: {}, pos: {}, med: {}, running: false};
+  if (EXPORT && DATA.manifest) PV.man = DATA.manifest;
   function labelsFor(k) {
     if (PV.man && k === PV.man.vk) return PV.man.labels_vk;
     if (EX && EX.labels && EX.labels[String(k)]) return EX.labels[String(k)];
+    if (EXPORT && DATA.explore && DATA.explore.labels[String(k)]) return DATA.explore.labels[String(k)];
     return null;
   }
   function posOf(k, c) {                       // the events of cluster c at K, in the order of its trace
@@ -719,10 +726,15 @@
             features: it.features, event: it.event, status: it.status, trace: it._trace || null,
             radar: {features: PV.man.features, labels: PV.man.feature_labels, event: PV.man.ranks[i],
                     cluster_median: clusterMedian(t.k, t.c)},
-            viewer: (it.event && it.status !== 'deleted')
+            viewer: (!EXPORT && it.event && it.status !== 'deleted')
               ? '/cluster-view/?run=' + R.run_id + '&k=' + t.k + '&ev=' + it.event.id + '&vk=' + VK : null};
   }
   function loadManifest() {
+    if (EXPORT) {
+      if (!PV.manP) PV.manP = DATA.manifest ? Promise.resolve(PV.man = DATA.manifest)
+                                            : Promise.reject(new Error(DATA.previews_note || 'no previews'));
+      return PV.manP;
+    }
     if (!PV.manP) {
       PV.manP = fetch((URLS.previews || ('/api/cluster/' + R.run_id + '/previews')) + '?vk=' + VK,
                       {credentials: 'same-origin'})
@@ -732,8 +744,27 @@
     }
     return PV.manP;
   }
+  // an exported copy carries every preview in one gzipped block: unpacked once, on first use
+  function unpack() {
+    if (!PV.unpackP) {
+      PV.unpackP = new Promise(function (ok, fail) {
+        if (!DATA.previews) throw new Error(DATA.previews_note || 'The event previews are not in this copy.');
+        if (!window.DecompressionStream) throw new Error('This browser is too old to show the event previews.');
+        var bin = atob(DATA.previews), u = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        var stream = new Blob([u]).stream().pipeThrough(new window.DecompressionStream('gzip'));
+        new Response(stream).text().then(function (t) {
+          JSON.parse(t).forEach(function (it) { PV.items[it.i] = it; });
+          PV.parts[0] = true;
+          ok();
+        }, fail);
+      }).catch(function (e) { PV.unpackErr = e.message; throw e; });
+    }
+    return PV.unpackP;
+  }
   function fetchPart(p) {
     if (PV.parts[p]) return Promise.resolve();
+    if (EXPORT) return unpack();
     if (PV.inflight[p]) return PV.inflight[p];
     var url = (URLS.previews || ('/api/cluster/' + R.run_id + '/previews')) + '/' + PV.man.stamp + '/' + p;
     PV.inflight[p] = fetch(url, {credentials: 'same-origin'})      // the browser keeps these (address = state)
@@ -745,6 +776,10 @@
   function prefetch() {
     if (PV.running || !showGraph) return;
     PV.running = true;
+    if (EXPORT) {
+      loadManifest().then(unpack).then(function () { PV.running = false; }, function () { PV.running = false; });
+      return;
+    }
     loadManifest().then(function (m) {
       var p = 0;
       (function next() {
@@ -773,6 +808,11 @@
     showRemote(st, t, key);
   }
   function showRemote(st, t, key) {
+    if (EXPORT) {
+      evCache[key] = {error: PV.unpackErr || DATA.previews_note || 'This event is not in this copy of the report.'};
+      if (st.cur && keyOf(st.cur) === key) renderPanel(st);
+      return;
+    }
     if (st.ctl) { try { st.ctl.abort(); } catch (e) {} }
     st.ctl = window.AbortController ? new AbortController() : null;
     renderPanel(st, true);
@@ -824,7 +864,7 @@
     var P = st.P, t = st.pin || st.cur, d = t ? evCache[keyOf(t)] : null;
     var cv = P.querySelector('.nt-ev-canvas'), info = P.querySelector('.nt-ev-info'),
         extra = P.querySelector('.nt-ev-extra'), nav = P.querySelector('.nt-ev-nav'),
-        view = P.querySelector('.nt-ev-view'), hint = P.querySelector('.nt-ev-hint');
+        view = P.querySelector('.nt-ev-view') || document.createElement('a'), hint = P.querySelector('.nt-ev-hint');
     var drawGraph = showGraph && t, rc = P.querySelector('.nt-ev-radar'), drawRadar = showRadar && t;
     cv.style.display = drawGraph ? 'block' : 'none';
     rc.style.display = drawRadar ? 'block' : 'none';
@@ -928,12 +968,24 @@
   }
   // the event as tagged: one row per channel (optical, optical ref, electrical), its span shaded in the
   // cluster's color, the landmarks as dots (O1-O3, R1-R3, E1-E4)
+  function wrapText(ctx, text, x, y, w, lh) {
+    var line = '';
+    text.split(' ').forEach(function (word) {
+      var t = line ? line + ' ' + word : word;
+      if (ctx.measureText(t).width > w && line) { ctx.fillText(line, x, y); y += lh; line = word; } else line = t;
+    });
+    if (line) ctx.fillText(line, x, y);
+  }
   function drawEvent(cv, d) {
     clearCanvas(cv);
     var ctx = cv.getContext('2d'), W = 290, H = 250, L = 40, Rm = 6, T = 6, B = 18;
     var tr = d.trace;
     if (!tr || !tr.channels || !tr.channels.length) {
       ctx.fillStyle = '#6b7280'; ctx.font = '12px sans-serif';
+      if (EXPORT && DATA.previews_note && (d.status === 'ok' || d.status === 'changed')) {
+        wrapText(ctx, DATA.previews_note, 10, 24, 270, 16);
+        return;
+      }
       ctx.fillText(d.status === 'ok' || d.status === 'changed' ? 'No signal available for this event.'
                                                                  : 'No graph: see the note below.', 10, 24);
       return;
@@ -1070,13 +1122,30 @@
   function chosenBanner() {
     if (!R.chosen || document.getElementById('nt-chosen-banner')) return;
     var b = document.createElement('div'); b.className = 'nt-banner'; b.id = 'nt-chosen-banner';
-    b.innerHTML = 'This report is drawn at your <b>chosen K = ' + VK + '</b>. The sequential bootstrap LRT recommended ' +
+    if (EXPORT) b.innerHTML = 'This report is drawn at the <b>chosen K = ' + VK + '</b>. The sequential bootstrap LRT ' +
+      'recommended K = ' + R.recommended_k + '.';
+    else b.innerHTML = 'This report is drawn at your <b>chosen K = ' + VK + '</b>. The sequential bootstrap LRT recommended ' +
       '<a href="' + esc(URLS.report) + '">K = ' + R.recommended_k + '</a>. Results at K = ' + VK + ': ' +
       '<a href="' + esc(URLS.zip) + '">all outputs (ZIP)</a> · <a href="' + esc(URLS.labels) + '">labels CSV</a>.';
     var nav = document.querySelector('.tabs-nav');
     if (nav) nav.parentNode.insertBefore(b, nav);
   }
 
+  function exportButton() {
+    var pdf = document.getElementById('save-pdf-btn');
+    if (EXPORT || !URLS.export || !pdf || document.getElementById('nt-export-btn')) return;
+    var a = document.createElement('a');
+    a.id = 'nt-export-btn'; a.className = 'nt-tool nt-export'; a.href = URLS.export;
+    a.textContent = '⬇ Download HTML';
+    a.title = 'This report at K = ' + VK + ' as one HTML file to send to people without a NanoTag account: ' +
+      '3D plots, Explore other K, event previews and radar work offline. Leaves out renaming, colors and View in Tagger.';
+    a.onclick = function () {
+      var t = a.textContent;
+      a.textContent = '⬇ Preparing…';
+      setTimeout(function () { a.textContent = t; }, 8000);
+    };
+    pdf.parentNode.insertBefore(a, pdf.nextSibling);
+  }
   function drawAll() {
     drawKbreak(); drawExplore(); drawFigs(); drawPlots();
     Object.keys(evPanels).forEach(function (k) { renderPanel(evPanels[k]); });
@@ -1111,7 +1180,8 @@
   }
   function start() {
     markSample();
-    reportTools(); exploreTools(); chosenBanner();
+    if (!EXPORT) reportTools();
+    exploreTools(); chosenBanner(); exportButton();
     setupEventPanel('explorer3d'); setupEventPanel('exploreK3d');
     drawAll(); openFromHash();
     if (showGraph) setTimeout(prefetch, 300);

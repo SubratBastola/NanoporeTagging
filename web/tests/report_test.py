@@ -1,4 +1,4 @@
-"""Tests for the 0.1.16 - 0.1.18 changes (clustering report, cluster view), on a throw-away server with synthetic data.
+"""Tests for the 0.1.16 - 0.1.19 changes (clustering report, cluster view), on a throw-away server with synthetic data.
 
     python tests/report_test.py [--chromium /path/to/chrome]      (from the source/release folder, inside the venv)
 
@@ -17,6 +17,9 @@
      legend, cluster column, filter, greyed edit controls); 0.1.18: tooltips = the axis values, a rotation
      that starts on a point does not keep it (a click does, and rotation goes on), previews from the cache,
      larger title and sample name, the cluster view's ‹ › through the selected event's cluster.
+  7. 0.1.19: the report as one HTML file for customers (also inside both ZIPs), opened from disk with no
+     server: names, colors, 3D plots, Explore other K, event previews, radar; nothing that edits, no user
+     names, no server addresses. The cluster view draws landmark markers only when few events are in view.
 """
 import argparse
 import io
@@ -188,7 +191,84 @@ print(RV.chosen_labels_frame(run, RV.load_sweep(run), {fk}).to_json(orient='reco
     assert {"ksel", "pairs", "sankey"} <= set(d["figs"]), sorted(d["figs"])
     print(f"  report at chosen K = {ck} (built in {t_build:.1f} s): wording, ZIP, labels CSV matched to the events")
     check_points(srv, s, run)
+    check_export(srv, s, run, ck)
+    check_landmarks(srv, run)
     return ck
+
+
+def check_export(srv, s, run, ck):
+    """0.1.19: Download HTML (report K and chosen K) and the same file inside the ZIPs."""
+    import base64
+    import gzip
+    base, rid, fk = srv.base, run["id"], run["final_k"]
+    r = ok(s.get(f"{base}/cluster/{rid}/report/export.html"), "export")
+    assert r.headers["Content-Disposition"].startswith("attachment;") and f'_report_K{fk}.html"' in r.headers["Content-Disposition"]
+    doc = r.text
+    assert "* plotly.js v" in doc and "/report-assets/" not in doc, "plotly.js must be inside the file"
+    assert 'src="/' not in doc and "href=\"/" not in doc, "no server addresses"
+    boot = json.loads(re.search(r"window\.NANOTAG_REPORT = (\{.*?\});</script>", doc).group(1).replace("<\\/", "</"))
+    assert boot["export"] is True and boot["run_id"] is None and boot["urls"] == {} and boot["final_k"] == fk
+    assert boot["names"][str(fk)]["0"] == "Full\nNarrow band" and boot["colors"][str(fk)]["0"] == "#00A6A6", boot["names"]
+    data = boot["data"]
+    assert data["explore"] and str(ck) in data["explore"]["labels"], "Explore other K data"
+    items = json.loads(gzip.decompress(base64.b64decode(data["previews"])))
+    assert len(items) == run["n_events"] == data["manifest"]["n"], (len(items), run["n_events"])
+    assert sum(1 for it in items if it["trace"]) >= run["n_events"] - 2
+    assert all(set(it["event"]) <= {"event_no", "file_name"} for it in items if it["event"]), items[0]["event"]
+    users = srv.py("from nanotag.db import connect; c = connect(); print('|'.join(r[0] for r in c.execute('SELECT username FROM users')))")
+    i0, i1 = doc.find("* plotly.js v"), doc.find("</script>", doc.find("* plotly.js v"))
+    outside = doc[:i0] + doc[i1:]
+    for u in users.split("|"):
+        assert not re.search(r"\b%s\b" % re.escape(u), outside), f"user name {u!r} in the export"
+    again = ok(s.get(f"{base}/cluster/{rid}/report/export.html"), "export again")
+    assert again.content == r.content
+    rc = ok(s.get(f"{base}/cluster/{rid}/report/k/{ck}/export.html"), "chosen export")
+    assert f'_report_K{ck}-chosen.html"' in rc.headers["Content-Disposition"]
+    bc = json.loads(re.search(r"window\.NANOTAG_REPORT = (\{.*?\});</script>", rc.text).group(1).replace("<\\/", "</"))
+    assert bc["chosen"] and bc["final_k"] == ck and bc["data"]["manifest"]["vk"] == ck
+    assert s.get(f"{base}/cluster/{rid}/report/k/{fk}/export.html", allow_redirects=False).status_code == 302
+    z = zipfile.ZipFile(io.BytesIO(ok(s.get(f"{base}/cluster/{rid}/download.zip"), "zip").content))
+    names = z.namelist()
+    assert any(n.endswith(f"_report_K{fk}.html") for n in names) and not any("nanotag_previews" in n for n in names), names
+    zc = zipfile.ZipFile(io.BytesIO(ok(s.get(f"{base}/cluster/{rid}/k/{ck}/download.zip"), "chosen zip").content))
+    assert any(n.endswith(f"_report_K{ck}-chosen.html") for n in zc.namelist()), zc.namelist()
+    exp_dir = srv.data / "export_check"
+    exp_dir.mkdir(exist_ok=True)
+    (exp_dir / "report.html").write_bytes(r.content)
+    (exp_dir / "report_chosen.html").write_bytes(rc.content)
+    print(f"  Download HTML: one file ({len(r.content) // 1000} kB, previews of {len(items)} events inside), "
+          "no user names or server addresses; chosen K too; in both ZIPs (without the preview cache)")
+
+
+def check_landmarks(srv, run):
+    """0.1.19: the cluster view leaves out landmark markers while many events are in view."""
+    out = json.loads(srv.py(f"""
+import json
+from nanotag import tagger as T, annotations as A
+from nanotag.db import db, one
+with db() as con:
+    e = one(con, "SELECT e.set_id, e.recording_id FROM cluster_labels l JOIN events e ON e.id=l.event_id WHERE l.run_id={run['id']} LIMIT 1")
+    rec = one(con, "SELECT * FROM recordings WHERE id=?", (e['recording_id'],))
+roles = {{'opt': rec['role_opt'], 'optref': rec['role_optref'], 'elec': rec['role_elec']}}
+ctx = {{'rec_id': rec['id'], 'set_id': e['set_id'], 'exp_id': rec['experiment_id'], 'editable': False,
+        'roles': roles, 'channels': []}}
+res = {{}}
+segs = T.segments(ctx, ['on'])
+evs = T.view_events(ctx, segs, ['on'], A.list_events(e['set_id']))
+tot = T.total_of(segs)
+for name, lim, win in (('editing', None, (0, tot)), ('few', 10 ** 6, (0, tot)), ('many', 5, (0, tot)),
+                       ('zoomed', 5, (T._ev_span(evs[0])[0] - 0.1, T._ev_span(evs[0])[1] + 0.1))):
+    fig, _ = T.build_figure(ctx, segs, evs, win, {{}}, None, list(roles.values()), 'zoom', None, False, None, False, 2000,
+                            allf=True, clusters={{}}, lm_limit=lim)
+    marks = sum(len(t.x) for t in fig.data if t.type == 'scatter' and t.mode and 'markers' in t.mode)
+    res[name] = [marks, 'landmarks hidden' in fig.layout.xaxis.title.text]
+print(json.dumps(res))"""))
+    assert out["editing"][0] > 0 and not out["editing"][1], out
+    assert out["few"][0] == out["editing"][0] and not out["few"][1], out        # few events in view: as before
+    assert out["many"] == [0, True], out
+    assert 0 < out["zoomed"][0] < out["editing"][0] and not out["zoomed"][1], out
+    print(f"  cluster view: landmark markers only near the window, none (with a note) while many events are in view; "
+          f"without the limit the figure is unchanged")
 
 
 def check_points(srv, s, run):
@@ -496,6 +576,49 @@ def check_browser(srv, run, ck, chromium):
         assert not errors, "browser errors:\n" + "\n".join(errors)
         print("  [browser] cluster view: bands in the report's colors, legend, cluster column and filter, "
               "thumbwheels, greyed edit controls, links back to the report and to the editing Tagger")
+
+        # 0.1.19: the Download HTML button, and the exported file opened from disk with no server
+        pg.goto(f"{srv.base}/cluster/{rid}/report", referer=srv.base + "/experiments")
+        pg.wait_for_selector("#nt-export-btn", timeout=60000)
+        assert pg.locator("#nt-export-btn").get_attribute("href") == f"/cluster/{rid}/report/export.html"
+        ctx = b.new_context(viewport={"width": 1400, "height": 950})
+        net = []
+        ctx.on("request", lambda rq: net.append(rq.url) if not rq.url.startswith(("file:", "data:", "blob:")) else None)
+        q = ctx.new_page()
+        q.on("pageerror", lambda e: errors.append(f"export pageerror: {e}"))
+        q.on("console", lambda m: errors.append(f"export console.error: {m.text}") if m.type == "error" else None)
+        q.goto((srv.data / "export_check" / "report.html").as_uri())
+        q.wait_for_function("document.getElementById('explorer3d') && document.getElementById('explorer3d')._fullLayout",
+                            timeout=60000)
+        time.sleep(1.5)
+        assert q.locator(".nt-edit").count() == 0 and q.locator("#nt-export-btn").count() == 0
+        assert q.locator(".nt-ev-view").count() == 0 and q.locator("#nt-kb-tools").count() == 0
+        assert "Narrow band" in q.locator("table.kbreak-table").inner_text()
+        q.evaluate("document.getElementById('explorer3d').emit('plotly_click', {points: [{curveNumber: 0, pointNumber: 1}]})")
+        q.wait_for_function("document.querySelector('.nt-ev-panel .nt-ev-pos').textContent.indexOf(' of ') > 0", timeout=30000)
+        ink = ("(sel => { const c = document.querySelector(sel), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;"
+               " let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 200) n++; return n; })")
+        assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-canvas')") > 500, "preview drawn"
+        assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-radar')") > 300, "radar drawn"
+        pos = q.locator(".nt-ev-panel .nt-ev-pos").first.inner_text()
+        q.locator(".nt-ev-panel .nt-ev-next").first.click()
+        time.sleep(0.3)
+        assert q.locator(".nt-ev-panel .nt-ev-pos").first.inner_text() != pos
+        q.evaluate("showReportTab('explore')")
+        q.wait_for_function("!document.getElementById('nt-ex-x').disabled", timeout=30000)
+        assert q.locator("#nt-report-k").count() == 0
+        q.select_option("#k-select", str(ck))
+        time.sleep(0.5)
+        q2 = ctx.new_page()
+        q2.on("pageerror", lambda e: errors.append(f"export pageerror: {e}"))
+        q2.goto((srv.data / "export_check" / "report_chosen.html").as_uri())
+        q2.wait_for_selector("#nt-chosen-banner", timeout=60000)
+        assert "chosen K = %d" % ck in q2.locator("#nt-chosen-banner").inner_text()
+        assert q2.locator("#nt-chosen-banner a").count() == 0
+        assert not net, f"the exported report asked the network for {net[:3]}"
+        assert not errors, "browser errors:\n" + "\n".join(errors)
+        print("  [browser] exported report opened from disk with no server: names, previews, radar, ◀ ▶, "
+              "Explore other K; no pencils, colors, View in Tagger or links; no network requests")
         b.close()
 
 

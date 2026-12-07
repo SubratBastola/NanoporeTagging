@@ -52,6 +52,7 @@ OPT_VAL = {"event_start": ("optical_base", "opticalre_base"),
 ELEC_VAL = {"entry_base_t": "entry_base", "entry_peak_t": "entry_peak",
             "exit_peak_t": "exit_peak", "exit_base_t": "exit_base"}
 CLUSTER_GRAY = "rgba(120,120,120,0.13)"     # cluster view: events the run did not cluster
+CLUSTER_LANDMARKS = 200     # cluster view: landmark markers drawn only when at most this many events are in view
 SIDE_A = {"display": "block", "color": "#cbd5e1", "padding": "7px 10px", "borderRadius": "8px",
           "textDecoration": "none", "fontWeight": 500, "marginBottom": "2px"}
 # Table columns, in display order. Columns that are empty for every row are hidden, so a set that only
@@ -283,8 +284,9 @@ def read_concat(segs, ch, t0, t1, budget):
 
 # ----------------------------------------------------------------- figure
 def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, long_labels, authors_on,
-                 color_by_author, budget, allf=False, drag="zoom", paused=None, authors_listed=None, clusters=None):
-    """clusters (cluster view only): {event id: band color}; events without one are banded gray."""
+                 color_by_author, budget, allf=False, drag="zoom", paused=None, authors_listed=None, clusters=None, lm_limit=None):
+    """clusters (cluster view only): {event id: band color}; events without one are banded gray.
+    lm_limit (cluster view only): landmark markers only near the window, none with more events than this in view."""
     order = channel_order(ctx, visible)
     if not order:
         order = [ctx["roles"]["opt"]]
@@ -327,8 +329,20 @@ def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, lon
     # event of an empty set, or a colleague who just started tagging) is always shown.
     hidden = set(authors_listed or []) - set(authors_on or []) if authors_on is not None else set()
     shown = [e for e in events if (e.get("created_by") or "?") not in hidden]
+    marked, lm_note = shown, ""
+    if lm_limit is not None:
+        # cluster view (all files): thousands of landmark markers make every zoom and pan slow, so they are
+        # drawn only for the events near the window, and not at all while more than lm_limit are in view
+        def near(e, pad):
+            a, b = _ev_span(e)
+            return a is None or (b >= w0 - pad and a <= w1 + pad)
+        n_in = sum(1 for e in shown if near(e, 0.0))
+        if n_in > lm_limit:
+            marked, lm_note = [], f"landmarks hidden while {n_in} events are in view (zoom in to see them) · "
+        else:
+            marked = [e for e in shown if near(e, w1 - w0)]
     groups = {}
-    for e in shown:
+    for e in marked:
         key = (e.get("created_by") or "?") if color_by_author else "_all"
         groups.setdefault(key, []).append(e)
 
@@ -484,6 +498,7 @@ def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, lon
     else:
         res = f"min/max envelope, bin {1000 * (info or {}).get('bin_s', 0):.2f} ms (zoom in for exact samples)"
     where = (f"all {len(segs)} files end to end ({total:.0f} s) · " if allf else "")
+    where += lm_note
     layout = dict(
         template="plotly_white", barmode="overlay", bargap=0,
         dragmode="select" if mode in ("delete", "window") else ("pan" if drag == "pan" else "zoom"),
@@ -1242,6 +1257,7 @@ def init_tagger(server, viewer=False):
         evs = view_events(ctx, segs, allf, events)
         extra = {}
         if viewer:
+            extra["lm_limit"] = CLUSTER_LANDMARKS
             cl, show, only = cl_args
             evs = _only(evs, cl, only)
             if cl and show and not cl.get("error"):

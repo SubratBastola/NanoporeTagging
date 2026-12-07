@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.18.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.19.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.18.tar.gz
-cd nanotag-0.1.18
+tar xzf nanotag-0.1.19.tar.gz
+cd nanotag-0.1.19
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -323,15 +323,29 @@ Outputs:
     cluster annotations** to turn the bands off. Navigation is the Tagger's (thumbwheels, Pan, middle button, zoom buttons); the editing
     controls are greyed out and nothing can be saved from it. **✏ Switch to editing view** opens the
     selected event in the normal Tagger; **↩ Go to cluster report** goes back to the report (and K) you
-    came from. The cluster view uses the Tagger's own code, and the editing Tagger is unchanged
+    came from. While more than 200 events are in view (zoomed out over several files) the cluster view
+    leaves out the landmark markers (O1–O3, R1–R3, E1–E4) and says so under the plot; they come back when
+    you zoom in. Drawing thousands of markers was what made zooming and panning slow. The cluster view uses the Tagger's own code, and the editing Tagger is unchanged
     (`tests/tagger_fingerprint.py` compares it with an earlier release, page, callbacks and drawings).
+  - **⬇ Download HTML** (next to Save as PDF) saves the report as **one HTML file** to send to people
+    without a NanoTag account. It opens from disk in any recent browser (Chrome, Edge, Firefox, Safari
+    from 2023 on) with no server: the cluster names and colors, the figures, both 3D plots with their
+    axis choices, Explore other K at every K, and the event panel (signal preview, radar, ◀ ▶) all work.
+    It leaves out what needs the server or is for the lab only: the ✎ pencils, Reassign colors, View in
+    Tagger, links to other reports and downloads; no user names are in it. ABF file names and event
+    numbers stay. The file is drawn at the K of the report it was downloaded from (a chosen-K report
+    gives a chosen-K file). Size: about 5 MB for plotly.js plus about 1.3 kB per event (8 MB for 1,300
+    events); above 30 MB of previews they are left out and the panel says so. The same file is in the
+    run's ZIP and in the chosen-K ZIP. A browser's own "Save page as" does not work for this (the page
+    loads its data from the server).
   - Nothing is clustered again for any of this. The plots are redrawn from the run's saved files when
     the report is opened, with clustering.py's own figure functions (in the K Selection figure only the
     pie is redrawn, the BIC curve is kept from the original picture). The clusters at the other K values
     are saved by every run made with 0.1.16 or later; for older runs they are recovered once, by fitting
     the GMM sweep again with the run's own seeds, and used only if they reproduce the run's clusters
     exactly. The downloaded files of the run are unchanged;
-- a ZIP with every file the desktop "Save Results" writes;
+- a ZIP with every file the desktop "Save Results" writes, plus the one-file HTML report (the report
+  page's cached previews are not put in the ZIP);
 - a labels CSV that maps each event to its cluster.
 
 ### Bundles
@@ -485,6 +499,10 @@ the design review, kept here for a later decision.
 5. Not yet in the web version: the clustering GUI's interactive Point Inspector (manual exclusions),
    and folder comparison. The HTML report's interactive 3D view and "Explore other K" tab are
    included, clusters can be given friendly names and colors, and a full report can be made at any K.
+6. The editing Tagger with **Show all files of the experiment** ticked is slow on large experiments
+   (about 5 s per zoom or pan with 1,300 events over 12 files), for the same reason the cluster view was:
+   every event's landmark markers are drawn. 0.1.19 fixed this in the cluster view only; the editing
+   Tagger was left unchanged on purpose. The same limit can be applied there if wanted.
 
 ## Uninstall
 
