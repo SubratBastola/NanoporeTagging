@@ -8,6 +8,12 @@
 //     Sankey, the per-K pies). The page that is printed / saved as PDF is this same page;
 //   * "Explore other K": X/Y/Z axis choices and point details like the Report tab's 3D Explorer, and a
 //     full report at the K shown there (made by the server, with its own downloads);
+//   * an event panel beside both 3D plots: hovering a point previews its event (the signal around it with
+//     its landmarks, as tagged), clicking keeps it there; the run's feature values, ◀ ▶ through the
+//     cluster's events, and "View in Tagger" (the read-only cluster view, /cluster-view/). With "Show graph"
+//     unticked hovering does nothing and a click shows the details without the graph. Tooltips are short.
+//     "Show radar" adds a radar plot of every feature of the event, as its rank among all the run's events,
+//     with its cluster's median ranks for comparison;
 //   * the 3D plots keep rotating: the print snapshot of the 3D Explorer is drawn from the live plot only
 //     when printing (no hidden copy of the plot per change), plots are not updated in the middle of a
 //     drag, and the Explore tab's plot is sized when that tab is first shown.
@@ -46,7 +52,23 @@
     '.nt-axes{margin:0 0 10px}.nt-axes label{font-weight:600;margin:0 6px 0 14px}.nt-axes label:first-child{margin-left:0}' +
     '.nt-note{font-size:12.5px;color:#4b5563;margin:4px 0}' +
     '#nt-print-3d{display:none;width:100%;height:auto}' +
-    '@media print{.nt-edit,.nt-tool,.nt-toolbar,.nt-banner,.nt-panel{display:none !important}' +
+    // clustering.py's own CSS shows its print-only snapshot image on screen too (img.report-fig wins over
+    // .print-only); the snapshot is only for printing
+    '@media screen{#explorer3d-print-img{display:none !important}}' +
+    '.nt-ev-wrap{display:flex;align-items:flex-start;gap:10px}.nt-ev-wrap>.nt-ev-plot{flex:1 1 auto;min-width:0}' +
+    '.nt-ev-panel{flex:0 0 300px;font-size:12px;color:#111827;border-left:1px solid #e5e7eb;padding-left:10px}' +
+    '.nt-ev-panel label{font-weight:600;font-size:13px;cursor:pointer}' +
+    '.nt-ev-canvas{width:290px;height:250px;display:block;margin:6px 0;border:1px solid #e5e7eb;border-radius:6px}' +
+    '.nt-ev-info{background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:6px 8px;line-height:1.45;' +
+    'font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;white-space:pre-wrap;word-break:break-word}' +
+    '.nt-ev-info b{font-family:-apple-system,Segoe UI,Arial,sans-serif;font-size:12.5px}' +
+    '.nt-ev-warn{color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:4px 6px;margin-top:6px}' +
+    '.nt-ev-nav{display:flex;align-items:center;gap:6px;margin:6px 0}.nt-ev-nav button{padding:2px 9px;cursor:pointer}' +
+    '.nt-ev-view{margin-top:4px}.nt-ev-view.off{opacity:.45;pointer-events:none}' +
+    '.nt-ev-hint{color:#6b7280;margin-top:4px}' +
+    '.nt-ev-radar{width:290px;height:270px;display:block;margin:6px 0;border:1px solid #e5e7eb;border-radius:6px}' +
+    '.nt-ev-panel label.nt-ev-rl{display:block;margin-top:2px}' +
+    '@media print{.nt-edit,.nt-tool,.nt-toolbar,.nt-banner,.nt-panel,.nt-ev-panel{display:none !important}' +
     '#nt-print-3d.nt-ready{display:block !important}#explorer3d-print-img.nt-hide{display:none !important}}';
   document.head.appendChild(css);
 
@@ -308,9 +330,24 @@
     if (changed) window.Plotly.restyle(gd, {name: nm, 'marker.color': col});
     return changed;
   }
+  function shortTips() {
+    var gd = document.getElementById('explorer3d');
+    if (!gd || !gd.data || !window.Plotly) return;
+    if (!gd._ntText) gd._ntText = gd.data.map(function (t) { return Array.isArray(t.text) ? t.text.slice() : null; });
+    var info = traceInfo(gd, function () { return VK; }), tx = [], idx = [];
+    info.forEach(function (t, i) {
+      var orig = gd._ntText[i];
+      if (!orig || t.c == null) return;
+      var pre = esc(head(VK, t.c)) + ' · ';
+      var short = orig.map(function (s) { return pre + String(s).split('<br>')[0]; });
+      if (!Array.isArray(gd.data[i].text) || gd.data[i].text[0] !== short[0]) { tx.push(short); idx.push(i); }
+    });
+    if (idx.length) window.Plotly.restyle(gd, {text: tx}, idx);
+  }
   function drawPlots() {
     if (pressed) { pending = true; return; }
     try {
+      shortTips();
       plotNames('explorer3d', function () { return VK; });
       plotNames('exploreK3d', function (i) { return (typeof TRACE_K === 'object' && TRACE_K) ? TRACE_K[i] : null; });
     } catch (e) {}
@@ -470,11 +507,8 @@
       xs.push(idx.map(function (j) { return EX.X[xf][j]; }));
       ys.push(idx.map(function (j) { return EX.X[yf][j]; }));
       zs.push(idx.map(function (j) { return EX.X[zf][j]; }));
-      tx.push(idx.map(function (j) {
-        return esc(EX.files[EX.file_of[j]]) + ', row ' + EX.row[j] + EX.features.map(function (f) {
-          return '<br>' + esc(f) + ': ' + fmt(EX.X[f][j]);
-        }).join('');
-      }));
+      var tip = esc(head(TRACE_K[i], +m[1])) + ' · ';
+      tx.push(idx.map(function (j) { return tip + esc(EX.files[EX.file_of[j]]) + ', row ' + EX.row[j]; }));
     });
     window.Plotly.restyle(gd, {x: xs, y: ys, z: zs, text: tx, hoverinfo: 'text'});
     var up = {}, L = EX.feature_labels || {};
@@ -496,6 +530,296 @@
       try { sized = Promise.resolve(window.Plotly.Plots.resize(gd)).catch(function () {}); } catch (e) {}
     }
     sized.then(loadExplore);
+  }
+
+  // ---------------------------------------------------------------- event panel beside the 3D plots
+  var SHOW_KEY = 'nanotag-show-graph', showGraph = true, RADAR_KEY = 'nanotag-show-radar', showRadar = true;
+  try { showGraph = window.localStorage.getItem(SHOW_KEY) !== '0'; } catch (e) {}
+  try { showRadar = window.localStorage.getItem(RADAR_KEY) !== '0'; } catch (e) {}
+  var evCache = {}, evPanels = {};
+  function kOfTrace(id, i) {
+    return id === 'explorer3d' ? VK : ((typeof TRACE_K === 'object' && TRACE_K) ? TRACE_K[i] : null);
+  }
+  function clusterOfTrace(gd, i) {
+    var m = /^C(\d+)/.exec((gd._ntOrig ? gd._ntOrig[i].name : gd.data[i].name) || '');
+    return m ? +m[1] : null;
+  }
+  function setupEventPanel(id) {
+    var gd = document.getElementById(id);
+    if (!gd || !gd.on || evPanels[id]) return;
+    var host = gd.parentNode, wrap = document.createElement('div');
+    wrap.className = 'nt-ev-wrap';
+    host.parentNode.insertBefore(wrap, host);
+    host.classList.add('nt-ev-plot');
+    wrap.appendChild(host);
+    var P = document.createElement('div');
+    P.className = 'nt-ev-panel';
+    P.innerHTML = '<label><input type="checkbox" class="nt-ev-show"> Show graph</label>' +
+      '<canvas class="nt-ev-canvas"></canvas>' +
+      '<label class="nt-ev-rl" title="Every feature of the event as its rank among all events of the run ' +
+      '(centre = lowest, edge = highest); dashed: the median ranks of its cluster"><input type="checkbox" ' +
+      'class="nt-ev-radar-show"> Show radar</label><canvas class="nt-ev-radar"></canvas>' +
+      '<div class="nt-ev-info"></div><div class="nt-ev-extra"></div>' +
+      '<div class="nt-ev-nav" style="display:none"><button type="button" class="nt-ev-prev">◀</button>' +
+      '<span class="nt-ev-pos"></span><button type="button" class="nt-ev-next">▶</button></div>' +
+      '<a class="nt-tool nt-ev-view off" target="_blank">View in Tagger</a>' +
+      '<div class="nt-ev-hint">Hover a point to preview its event; click it to keep it here (Esc lets go).</div>';
+    wrap.appendChild(P);
+    var st = evPanels[id] = {id: id, gd: gd, P: P, pin: null, cur: null, timer: null, ctl: null, ring: null};
+    var cb = P.querySelector('.nt-ev-show');
+    cb.checked = showGraph;
+    cb.onchange = function () {
+      showGraph = cb.checked;
+      try { window.localStorage.setItem(SHOW_KEY, showGraph ? '1' : '0'); } catch (e) {}
+      Object.keys(evPanels).forEach(function (k) {
+        evPanels[k].P.querySelector('.nt-ev-show').checked = showGraph;
+        renderPanel(evPanels[k]);
+      });
+    };
+    var rb = P.querySelector('.nt-ev-radar-show');
+    rb.checked = showRadar;
+    rb.onchange = function () {
+      showRadar = rb.checked;
+      try { window.localStorage.setItem(RADAR_KEY, showRadar ? '1' : '0'); } catch (e) {}
+      Object.keys(evPanels).forEach(function (k) {
+        evPanels[k].P.querySelector('.nt-ev-radar-show').checked = showRadar;
+        renderPanel(evPanels[k]);
+      });
+    };
+    P.querySelector('.nt-ev-prev').onclick = function () { step(st, -1); };
+    P.querySelector('.nt-ev-next').onclick = function () { step(st, 1); };
+    gd.on('plotly_hover', function (d) {
+      if (!showGraph || st.pin || !d || !d.points || !d.points.length) return;
+      var p = d.points[0];
+      var c = clusterOfTrace(gd, p.curveNumber);
+      if (c == null) return;
+      clearTimeout(st.timer);
+      st.timer = setTimeout(function () { show(st, {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber,
+                                                    trace: p.curveNumber}); }, 120);
+    });
+    gd.on('plotly_click', function (d) {
+      if (!d || !d.points || !d.points.length) return;
+      var p = d.points[0], c = clusterOfTrace(gd, p.curveNumber);
+      if (c == null) return;
+      clearTimeout(st.timer);
+      pinTo(st, {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber, trace: p.curveNumber});
+    });
+    renderPanel(st);
+    try { window.Plotly.Plots.resize(gd); } catch (e) {}
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    Object.keys(evPanels).forEach(function (k) { if (evPanels[k].pin) pinTo(evPanels[k], null); });
+  });
+  function keyOf(t) { return t.k + ':' + t.c + ':' + t.j; }
+  function show(st, t) {
+    st.cur = t;
+    var key = keyOf(t);
+    if (evCache[key]) { renderPanel(st); return; }
+    if (st.ctl) { try { st.ctl.abort(); } catch (e) {} }
+    st.ctl = window.AbortController ? new AbortController() : null;
+    renderPanel(st, true);
+    var url = (URLS.point || ('/api/cluster/' + R.run_id + '/point')) + '?k=' + t.k + '&c=' + t.c + '&j=' + t.j +
+              '&vk=' + VK;
+    fetch(url, {credentials: 'same-origin', signal: st.ctl ? st.ctl.signal : undefined})
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; }); })
+      .then(function (d) { evCache[key] = d; if (st.cur && keyOf(st.cur) === key) renderPanel(st); })
+      .catch(function (e) {
+        if (e && e.name === 'AbortError') return;
+        evCache[key] = {error: e.message};
+        if (st.cur && keyOf(st.cur) === key) renderPanel(st);
+      });
+  }
+  function pinTo(st, t) {
+    ring(st, t);
+    st.pin = t;
+    if (t) show(st, t); else renderPanel(st);
+  }
+  function step(st, dir) {
+    var t = st.pin || st.cur;
+    if (!t) return;
+    var d = evCache[keyOf(t)], n = d && d.n_in_cluster;
+    if (!n) return;
+    pinTo(st, {k: t.k, c: t.c, j: ((t.j + dir) % n + n) % n, trace: t.trace});
+  }
+  // the kept point is drawn as a ring (bigger, open marker) on its own trace
+  function ring(st, t) {
+    var gd = st.gd;
+    if (!window.Plotly || !gd.data) return;
+    var old = st.ring;
+    if (old && (!t || old.trace !== t.trace)) {
+      try { window.Plotly.restyle(gd, {'marker.size': old.size, 'marker.symbol': 'circle'}, [old.trace]); } catch (e) {}
+      st.ring = null;
+    }
+    if (!t || t.trace == null || !gd.data[t.trace]) return;
+    var tr = gd.data[t.trace], n = arrLen(tr.x);
+    if (n <= 0 || t.j >= n) return;
+    var base = (st.ring && st.ring.trace === t.trace) ? st.ring.size
+             : (typeof (tr.marker || {}).size === 'number' ? tr.marker.size : 4);
+    var sizes = [], syms = [];
+    for (var i = 0; i < n; i++) { sizes.push(i === t.j ? base * 3 : base); syms.push(i === t.j ? 'circle-open' : 'circle'); }
+    try { window.Plotly.restyle(gd, {'marker.size': [sizes], 'marker.symbol': [syms]}, [t.trace]); } catch (e) {}
+    st.ring = {trace: t.trace, size: base};
+  }
+  function renderPanel(st, loading) {
+    var P = st.P, t = st.pin || st.cur, d = t ? evCache[keyOf(t)] : null;
+    var cv = P.querySelector('.nt-ev-canvas'), info = P.querySelector('.nt-ev-info'),
+        extra = P.querySelector('.nt-ev-extra'), nav = P.querySelector('.nt-ev-nav'),
+        view = P.querySelector('.nt-ev-view'), hint = P.querySelector('.nt-ev-hint');
+    var drawGraph = showGraph && t, rc = P.querySelector('.nt-ev-radar'), drawRadar = showRadar && t;
+    cv.style.display = drawGraph ? 'block' : 'none';
+    rc.style.display = drawRadar ? 'block' : 'none';
+    P.querySelector('.nt-ev-rl').style.display = t ? 'block' : 'none';
+    hint.textContent = showGraph ? 'Hover a point to preview its event; click it to keep it here (Esc lets go).'
+                                 : 'Click a point to see its event here (Esc lets go).';
+    info.style.display = t ? 'block' : 'none';
+    nav.style.display = st.pin ? 'flex' : 'none';
+    extra.innerHTML = '';
+    if (!t) { view.classList.add('off'); view.removeAttribute('href'); return; }
+    if (!d) {
+      info.textContent = loading ? 'Loading…' : '';
+      if (drawGraph) clearCanvas(cv);
+      if (drawRadar) clearCanvas(rc, 270);
+      return;
+    }
+    if (d.error) {
+      info.textContent = d.error;
+      if (drawGraph) clearCanvas(cv);
+      if (drawRadar) clearCanvas(rc, 270);
+      return;
+    }
+    var lines = '<b><span class="nt-dot" style="background:' + colorOf(d.k, d.cluster) + '"></span>' +
+      esc(label(d.k, d.cluster)).replace(/\n/g, '<br>') + '</b>  (K = ' + d.k + ')\n' +
+      esc(d.file) + ', row ' + d.row + '\n' +
+      (d.event ? 'event ' + d.event.event_no + ' · ' + esc(d.event.file_name) + '\n' : '') +
+      Object.keys(d.features).map(function (f) { return esc(f) + ': ' + fmt(d.features[f]); }).join('\n');
+    info.innerHTML = lines;
+    var warn = {changed: 'This event was edited after the clustering run: the graph shows it as it is now, ' +
+                         'the numbers are the ones that were clustered.',
+                deleted: 'This event was deleted after the clustering run.',
+                missing: 'This event could not be found in its annotation set any more.'}[d.status];
+    if (warn) extra.innerHTML = '<div class="nt-ev-warn">' + warn + '</div>';
+    if (st.pin) P.querySelector('.nt-ev-pos').textContent = (d.j + 1) + ' of ' + d.n_in_cluster + ' in ' + head(d.k, d.cluster);
+    if (d.viewer) { view.href = d.viewer; view.classList.remove('off'); }
+    else { view.classList.add('off'); view.removeAttribute('href'); }
+    if (drawGraph) drawEvent(cv, d);
+    if (drawRadar) drawRadarPlot(rc, d);
+  }
+  function clearCanvas(cv, hgt) {
+    var ctx = cv.getContext('2d'), r = window.devicePixelRatio || 1, H = hgt || 250;
+    cv.width = 290 * r; cv.height = H * r;
+    ctx.setTransform(r, 0, 0, r, 0, 0);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 290, H);
+  }
+  // every feature of the event as its rank among all events of the run (centre = lowest, edge = highest),
+  // filled in the cluster's color; dashed: the median ranks of the cluster's events
+  function drawRadarPlot(cv, d) {
+    clearCanvas(cv, 270);
+    var ctx = cv.getContext('2d'), rd = d.radar;
+    if (!rd || !rd.features || !rd.features.length) {
+      ctx.fillStyle = '#6b7280'; ctx.font = '12px sans-serif'; ctx.fillText('No feature values for a radar.', 10, 24);
+      return;
+    }
+    var n = rd.features.length, cx = 145, cy = 134, R0 = 80;
+    var ang = function (i) { return -Math.PI / 2 + 2 * Math.PI * i / n; };
+    var P = function (i, v) { return [cx + Math.cos(ang(i)) * R0 * v, cy + Math.sin(ang(i)) * R0 * v]; };
+    ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1;
+    [0.25, 0.5, 0.75, 1].forEach(function (q) {
+      ctx.beginPath();
+      for (var i = 0; i <= n; i++) { var p = P(i % n, q); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }
+      ctx.stroke();
+    });
+    ctx.fillStyle = '#374151'; ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
+    for (var i = 0; i < n; i++) {
+      var e = P(i, 1);
+      ctx.strokeStyle = '#e5e7eb'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(e[0], e[1]); ctx.stroke();
+      var lp = P(i, 1.13), c = Math.cos(ang(i));
+      ctx.textAlign = Math.abs(c) < 0.25 ? 'center' : (c > 0 ? 'left' : 'right');
+      ctx.fillText(String(rd.features[i]).slice(0, 14), lp[0], lp[1]);
+    }
+    function poly(vals, fill, stroke, dash) {
+      var pts = [];
+      vals.forEach(function (v, i) { if (v !== null && v !== undefined) pts.push(P(i, v)); });
+      if (!pts.length) return;
+      ctx.setLineDash(dash || []);
+      ctx.beginPath();
+      pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.setLineDash([]);
+      if (!dash) pts.forEach(function (p) { ctx.fillStyle = stroke; ctx.beginPath(); ctx.arc(p[0], p[1], 2.5, 0, 2 * Math.PI); ctx.fill(); });
+    }
+    var col = colorOf(d.k, d.cluster), h = col.replace('#', '');
+    var fill = 'rgba(' + parseInt(h.slice(0, 2), 16) + ',' + parseInt(h.slice(2, 4), 16) + ',' + parseInt(h.slice(4, 6), 16) + ',0.25)';
+    poly(rd.cluster_median, null, '#6b7280', [4, 3]);
+    poly(rd.event, fill, col);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.font = '9.5px sans-serif';
+    ctx.fillStyle = col; ctx.fillRect(8, 252, 10, 8);
+    ctx.fillStyle = '#374151'; ctx.fillText('this event', 22, 259);
+    ctx.strokeStyle = '#6b7280'; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(80, 256); ctx.lineTo(96, 256);
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillText('cluster median', 100, 259);
+    ctx.fillStyle = '#6b7280'; ctx.fillText('rank among the run\u2019s events: centre lowest, edge highest', 8, 12);
+  }
+  // the event as tagged: one row per channel (optical, optical ref, electrical), its span shaded in the
+  // cluster's color, the landmarks as dots (O1-O3, R1-R3, E1-E4)
+  function drawEvent(cv, d) {
+    clearCanvas(cv);
+    var ctx = cv.getContext('2d'), W = 290, H = 250, L = 40, Rm = 6, T = 6, B = 18;
+    var tr = d.trace;
+    if (!tr || !tr.channels || !tr.channels.length) {
+      ctx.fillStyle = '#6b7280'; ctx.font = '12px sans-serif';
+      ctx.fillText(d.status === 'ok' || d.status === 'changed' ? 'No signal available for this event.'
+                                                                 : 'No graph: see the note below.', 10, 24);
+      return;
+    }
+    var n = tr.channels.length, gap = 6, h = (H - T - B - gap * (n - 1)) / n;
+    var X = function (t) { return L + (t - tr.t0) / Math.max(tr.t1 - tr.t0, 1e-9) * (W - L - Rm); };
+    var col = colorOf(d.k, d.cluster), h6 = col.replace('#', '');
+    var band = 'rgba(' + parseInt(h6.slice(0, 2), 16) + ',' + parseInt(h6.slice(2, 4), 16) + ',' +
+               parseInt(h6.slice(4, 6), 16) + ',0.18)';
+    var MC = {O: '#e11d48', R: '#16a34a', E: '#db2777'};
+    tr.channels.forEach(function (ch, i) {
+      var top = T + i * (h + gap), ys = ch.y.filter(function (v) { return v !== null; });
+      ch.marks.forEach(function (m) { if (m.v !== null) ys.push(m.v); });
+      if (!ys.length) return;
+      var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), pad = (hi - lo) * 0.08 || 1;
+      lo -= pad; hi += pad;
+      var Y = function (v) { return top + h - (v - lo) / (hi - lo) * h; };
+      ctx.fillStyle = band; ctx.fillRect(X(tr.a), top, Math.max(1, X(tr.b) - X(tr.a)), h);
+      ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1; ctx.strokeRect(L, top, W - L - Rm, h);
+      ctx.strokeStyle = '#1f3a8a'; ctx.lineWidth = 1; ctx.beginPath();
+      var started = false;
+      for (var j = 0; j < ch.t.length; j++) {
+        var v = ch.y[j];
+        if (v === null) { started = false; continue; }
+        if (!started) { ctx.moveTo(X(ch.t[j]), Y(v)); started = true; } else ctx.lineTo(X(ch.t[j]), Y(v));
+      }
+      ctx.stroke();
+      ch.marks.forEach(function (m) {
+        if (m.v === null) return;
+        ctx.fillStyle = MC[m.label[0]] || '#111'; ctx.beginPath(); ctx.arc(X(m.t), Y(m.v), 3, 0, 2 * Math.PI); ctx.fill();
+        ctx.fillStyle = '#374151'; ctx.font = '9px sans-serif'; ctx.fillText(m.label, X(m.t) + 3, Y(m.v) - 3);
+      });
+      ctx.fillStyle = '#475569'; ctx.font = '9px sans-serif';
+      ctx.save(); ctx.translate(10, top + h / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center';
+      ctx.fillText(String(ch.name).slice(0, 14), 0, 0); ctx.restore();
+      ctx.textAlign = 'right';
+      ctx.fillText(fmt(hi - pad), L - 3, top + 8); ctx.fillText(fmt(lo + pad), L - 3, top + h - 2);
+      ctx.textAlign = 'left';
+    });
+    ctx.fillStyle = '#475569'; ctx.font = '9px sans-serif';
+    ctx.fillText(fmt(tr.t0) + ' s', L, H - 5);
+    ctx.textAlign = 'right'; ctx.fillText(fmt(tr.t1) + ' s', W - Rm, H - 5); ctx.textAlign = 'left';
+  }
+  // back from the cluster view: #explore-K<k> opens the Explore tab at that K
+  function openFromHash() {
+    var m = /^#explore-K(\d+)$/.exec(window.location.hash || '');
+    if (!m || typeof window.showReportTab !== 'function') return;
+    var sel = document.getElementById('k-select');
+    if (sel) { sel.value = m[1]; if (typeof window.updateExploreK === 'function') window.updateExploreK(); }
+    window.showReportTab('explore');
   }
 
   // ---------------------------------------------------------------- 🎨 Reassign colors
@@ -589,11 +913,19 @@
     if (nav) nav.parentNode.insertBefore(b, nav);
   }
 
-  function drawAll() { drawKbreak(); drawExplore(); drawFigs(); drawPlots(); }
+  function drawAll() {
+    drawKbreak(); drawExplore(); drawFigs(); drawPlots();
+    Object.keys(evPanels).forEach(function (k) { renderPanel(evPanels[k]); });
+  }
 
   var origK = window.updateExploreK;
   if (typeof origK === 'function') {
-    window.updateExploreK = function () { var r = origK.apply(this, arguments); drawExplore(); return r; };
+    window.updateExploreK = function () {
+      var r = origK.apply(this, arguments);
+      drawExplore();
+      if (evPanels.exploreK3d && evPanels.exploreK3d.pin) pinTo(evPanels.exploreK3d, null);
+      return r;
+    };
   }
   var origTab = window.showReportTab;
   if (typeof origTab === 'function') {
@@ -604,7 +936,11 @@
       return r;
     };
   }
-  function start() { reportTools(); exploreTools(); chosenBanner(); drawAll(); }
+  function start() {
+    reportTools(); exploreTools(); chosenBanner();
+    setupEventPanel('explorer3d'); setupEventPanel('exploreK3d');
+    drawAll(); openFromHash();
+  }
   if (document.readyState === 'loading') {
     // after the report's own DOMContentLoaded handler has filled the Explore table
     window.addEventListener('DOMContentLoaded', function () { setTimeout(start, 0); });

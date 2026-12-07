@@ -11,6 +11,12 @@ same derived values. Differences:
   * "Show all files of the experiment" lays every recording end to end on one time axis.
     That view is fully editable: every action is mapped back to the recording under it.
 
+The same page is also served read-only as the *cluster view* (init_tagger(server, viewer=True), at
+/cluster-view/, see cluster_view.py): every event is banded in the color of the cluster it got in a
+clustering run, with the cluster legend, a cluster column in the table and a link back to the report.
+Navigation is the same; the editing controls are greyed out and nothing can be saved from it. Everything
+for the cluster view is behind `viewer`, so the editing Tagger (/tagger/) is exactly as before.
+
 Coordinates: the plot works in *view* time. With one file shown, view time = the file's time.
 With all files shown, each recording is a segment starting at its `offset`, and
 view time = offset + file time. `segments()` describes the current layout.
@@ -45,6 +51,7 @@ OPT_VAL = {"event_start": ("optical_base", "opticalre_base"),
            "event_end": ("optical_end", "opticalre_end")}
 ELEC_VAL = {"entry_base_t": "entry_base", "entry_peak_t": "entry_peak",
             "exit_peak_t": "exit_peak", "exit_base_t": "exit_base"}
+CLUSTER_GRAY = "rgba(120,120,120,0.13)"     # cluster view: events the run did not cluster
 SIDE_A = {"display": "block", "color": "#cbd5e1", "padding": "7px 10px", "borderRadius": "8px",
           "textDecoration": "none", "fontWeight": 500, "marginBottom": "2px"}
 # Table columns, in display order. Columns that are empty for every row are hidden, so a set that only
@@ -276,7 +283,8 @@ def read_concat(segs, ch, t0, t1, budget):
 
 # ----------------------------------------------------------------- figure
 def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, long_labels, authors_on,
-                 color_by_author, budget, allf=False, drag="zoom", paused=None, authors_listed=None):
+                 color_by_author, budget, allf=False, drag="zoom", paused=None, authors_listed=None, clusters=None):
+    """clusters (cluster view only): {event id: band color}; events without one are banded gray."""
     order = channel_order(ctx, visible)
     if not order:
         order = [ctx["roles"]["opt"]]
@@ -421,7 +429,23 @@ def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, lon
                 shapes.append(dict(type="rect", x0=max(ws, 0.0), x1=max(we, 0.0), xref="x", yref="paper", y0=0,
                                    y1=1, fillcolor="#f59e0b" if hl else "purple", opacity=0.18 if hl else 0.10,
                                    layer="below", line_width=0, editable=False))
-    else:
+    elif clusters is not None:
+        # cluster view: the events' bands in their cluster's color (one bar trace per color and axis)
+        by_color = {}
+        for e in shown:
+            a, b = _ev_span(e)
+            if a is not None:
+                by_color.setdefault(clusters.get(e["id"], CLUSTER_GRAY), []).append((a, max(b, a + 1e-3)))
+        for color, spans in by_color.items():
+            xs = [(a + b) / 2 for a, b in spans]
+            ws = [b - a for a, b in spans]
+            for ch in order:
+                lo, hi = y_ranges[ch]
+                big = (hi - lo) * 1000 or 1.0
+                fig.add_trace(go.Bar(x=xs, width=ws, base=[lo - big] * len(xs), y=[(hi - lo) + 2 * big] * len(xs),
+                                     yaxis=f"y{axis_of[ch]}", marker=dict(color=color, line_width=0),
+                                     hoverinfo="skip", showlegend=False, name="clusters"))
+    if allf and clusters is None:
         # many windows: one bar trace per axis is much faster than hundreds of shapes
         spans = [_ev_span(e) for e in shown]
         spans = [(a, max(b, a + 1e-3)) for a, b in spans if a is not None]
@@ -434,7 +458,13 @@ def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, lon
                 fig.add_trace(go.Bar(x=xs, width=ws, base=[lo - big] * len(xs), y=[(hi - lo) + 2 * big] * len(xs),
                                      yaxis=f"y{axis_of[ch]}", marker=dict(color="rgba(128,0,128,0.11)", line_width=0),
                                      hoverinfo="skip", showlegend=False, name="windows"))
-        if sel_ev is not None and _ev_span(sel_ev)[0] is not None:
+    if allf:
+        if sel_ev is not None and _ev_span(sel_ev)[0] is not None and clusters is not None:
+            # cluster view: outline the selected event so its cluster color stays visible
+            a, b = _ev_span(sel_ev)
+            shapes.append(dict(type="rect", x0=a, x1=b, xref="x", yref="paper", y0=0, y1=1,
+                               fillcolor="rgba(0,0,0,0)", line=dict(color="#f59e0b", width=2.5), editable=False))
+        elif sel_ev is not None and _ev_span(sel_ev)[0] is not None:
             a, b = _ev_span(sel_ev)
             shapes.append(dict(type="rect", x0=a, x1=b, xref="x", yref="paper", y0=0, y1=1, fillcolor="#f59e0b",
                                opacity=0.2, layer="below", line_width=0, editable=False))
@@ -781,6 +811,16 @@ body.nt-mpan #pan-badge { display: block; }
 </script>"""
 
 
+# Cluster view only (added to its page, not to the editing Tagger's).
+VIEWER_EXTRA = """<style>
+.nt-cl-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px 0; font-size: 13px; }
+.nt-cl-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.nt-cl-btn { text-decoration: none; color: #111; font-size: 13px; }
+.nt-cl-btn:hover { border-color: #1f3a8a; color: #1f3a8a; }
+button.dash-dropdown:disabled, .dash-dropdown[disabled] { opacity: .5; cursor: not-allowed; }
+</style>"""
+
+
 # ----------------------------------------------------------------- diagnostics
 _LOADS = {}
 
@@ -804,13 +844,36 @@ def _note_load(search):
 
 
 # ----------------------------------------------------------------- app
-def init_tagger(server):
-    app = Dash(__name__, server=server, url_base_pathname="/tagger/", title=f"Tagger · NanoTag v{cfg().VERSION}",
+def init_tagger(server, viewer=False):
+    """The Tagger at /tagger/; with viewer=True the read-only cluster view at /cluster-view/ (cluster_view.py)."""
+    base = "/cluster-view/" if viewer else "/tagger/"
+    app = Dash(__name__, server=server, url_base_pathname=base,
+               title=f"{'Cluster view' if viewer else 'Tagger'} · NanoTag v{cfg().VERSION}",
                suppress_callback_exceptions=True, update_title=None)
-    app.index_string = app.index_string.replace("{%scripts%}", INDEX_EXTRA)
+    app.index_string = app.index_string.replace("{%scripts%}", INDEX_EXTRA + (VIEWER_EXTRA if viewer else ""))
 
     btn = {"marginRight": "6px"}
     small = {"fontSize": "12px", "color": "#555"}
+    ro = {"disabled": True} if viewer else {}          # cluster view: editing controls greyed out
+    view_top = []
+    if viewer:
+        view_top = [html.Div([
+            html.Span(id="cl-title", style={"fontWeight": 700, "color": "#1f3a8a", "marginRight": "10px"}),
+            dcc.Checklist(id="cl-show", value=["on"], inputStyle={"marginRight": "5px"},
+                          options=[{"label": "Show cluster annotations", "value": "on"}],
+                          style={"fontWeight": 600, "marginRight": "10px"}),
+            html.Span("Show events of", style={"color": "#475569", "marginRight": "4px"}),
+            dcc.Dropdown(id="cl-only", value="all", clearable=False, searchable=False,
+                         options=[{"label": "all clusters", "value": "all"}],
+                         style={"width": "190px", "fontSize": "13px"}),
+        ], className="nt-cl-row"),
+            html.Div([
+                html.Div(id="cl-legend", className="nt-cl-legend"),
+                html.A("↩ Go to cluster report", id="cl-report", href="#", className="nt-tbtn nt-cl-btn",
+                       style={"marginLeft": "auto"}),
+                html.A("✏ Switch to editing view", id="edit-link", href="#", className="nt-tbtn nt-cl-btn",
+                       target="_blank", title="Open this event in the editing Tagger (a new tab)"),
+            ], className="nt-cl-row")]
     app.layout = html.Div([
         dcc.Location(id="url", refresh=False),
         dcc.Store(id="ctx"), dcc.Store(id="events", data=[]), dcc.Store(id="rev"),
@@ -819,6 +882,7 @@ def init_tagger(server):
         dcc.Store(id="drag", data="zoom"), dcc.Store(id="panst", data=dict(PANST_OFF)), dcc.Store(id="pan-cls"),
         dcc.Interval(id="poll", interval=10000),
         dcc.Download(id="download"),
+        *([dcc.Store(id="cl")] if viewer else []),
         html.Div([
             html.Div([
                 html.Div([
@@ -840,31 +904,33 @@ def init_tagger(server):
                 ], style={"background": "#0f172a", "borderRadius": "10px", "padding": "12px 8px",
                           "marginBottom": "12px"}),
                 html.Div("Mode", style={"fontWeight": 700}),
-                dcc.Dropdown(id="mode", clearable=False, value="zoom", options=[
+                dcc.Dropdown(id="mode", clearable=False, value="zoom", **ro, options=[
                     {"label": "Zoom/Inspect", "value": "zoom"},
                     {"label": "Add Event (3 Optical → 4 Electrical)", "value": "add"},
                     {"label": "Add Window (drag rectangle)", "value": "window"},
                     {"label": "Delete Events (drag rectangle)", "value": "delete"},
                     {"label": "Edit Points (select row then drag guides)", "value": "edit"},
                 ]),
-                html.Div("Add: click 3 points on Optical/OpticalRe (start, plateau, end), then 4 on Electrical "
+                html.Div("Cluster view: read-only. To add or change events use ✏ Switch to editing view (top "
+                         "right). Hold the middle mouse button and drag to pan." if viewer else
+                         "Add: click 3 points on Optical/OpticalRe (start, plateau, end), then 4 on Electrical "
                          "(entry base, entry peak, exit peak, exit base). Window: drag a rectangle. Delete: drag a "
                          "rectangle to remove events in that range. Edit: select a row, then drag the guides. "
                          "Hold the middle mouse button and drag to pan in any mode. "
                          "Changes save immediately — also in the all-files view.", style={**small, "margin": "6px 0"}),
-                html.Div([html.Button("Undo Last Point", id="undo", style=btn),
-                          html.Button("Discard Pending Event", id="discard")]),
+                html.Div([html.Button("Undo Last Point", id="undo", style=btn, **ro),
+                          html.Button("Discard Pending Event", id="discard", **ro)]),
                 html.Hr(),
                 html.Div("Channels shown", style={"fontWeight": 700}),
                 dcc.Checklist(id="vis", inputStyle={"marginRight": "4px"}, labelStyle={"display": "block"}),
                 html.Div("Channel roles (this recording)", style={"fontWeight": 700, "marginTop": "8px"}),
                 html.Div([html.Span("Optical", style={"width": "70px", "display": "inline-block"}),
-                          dcc.Dropdown(id="role-opt", clearable=False, style={"width": "170px", "display": "inline-block"})]),
+                          dcc.Dropdown(id="role-opt", clearable=False, **ro, style={"width": "170px", "display": "inline-block"})]),
                 html.Div([html.Span("OpticalRe", style={"width": "70px", "display": "inline-block"}),
-                          dcc.Dropdown(id="role-optref", clearable=False, style={"width": "170px", "display": "inline-block"})]),
+                          dcc.Dropdown(id="role-optref", clearable=False, **ro, style={"width": "170px", "display": "inline-block"})]),
                 html.Div([html.Span("Electrical", style={"width": "70px", "display": "inline-block"}),
-                          dcc.Dropdown(id="role-elec", clearable=False, style={"width": "170px", "display": "inline-block"})]),
-                html.Button("Save roles", id="save-roles", style={"marginTop": "4px"}),
+                          dcc.Dropdown(id="role-elec", clearable=False, **ro, style={"width": "170px", "display": "inline-block"})]),
+                html.Button("Save roles", id="save-roles", style={"marginTop": "4px"}, **ro),
                 html.Hr(),
                 html.Div("X zoom", style={"fontWeight": 700}),
                 html.Div([html.Button("X＋", id="x-in", style=btn), html.Button("X－", id="x-out", style=btn),
@@ -893,8 +959,9 @@ def init_tagger(server):
                     html.A("← Experiment", id="back-link", href="/experiments", style={"marginRight": "14px"}),
                     html.Div(id="rec-menu", style={"marginRight": "10px"}),
                     html.Div(id="set-menu"),
-                    dcc.Checklist(id="allfiles", value=[], inputStyle={"marginRight": "5px"},
-                                  options=[{"label": "Show all files of the experiment", "value": "on"}],
+                    dcc.Checklist(id="allfiles", value=["on"] if viewer else [], inputStyle={"marginRight": "5px"},
+                                  options=[{"label": "Show all files of the experiment", "value": "on",
+                                            **({"disabled": True} if viewer else {})}],
                                   style={"marginLeft": "14px", "fontWeight": 600, "color": "#1f3a8a"}),
                     html.Span([
                         html.Button("✋ Pan", id="pan-mode", className="nt-tbtn",
@@ -908,6 +975,7 @@ def init_tagger(server):
                                 style={"marginLeft": "auto"}),
                 ], style={"display": "flex", "alignItems": "center", "flexWrap": "wrap", "padding": "8px 8px 0",
                           "gap": "4px"}),
+                *view_top,
                 html.Div(id="msg", style={"minHeight": "20px", "margin": "4px 8px", "color": "#15803d"}),
                 html.Div([
                     html.Div([
@@ -922,7 +990,7 @@ def init_tagger(server):
                             "scrollZoom": True, "doubleClick": "reset", "displaylogo": False,
                             "modeBarButtonsToRemove": ["lasso2d", "zoomIn2d", "zoomOut2d", "autoScale2d",
                                                        "resetScale2d"],
-                            "edits": {"shapePosition": True}, "responsive": True}),
+                            "edits": {"shapePosition": not viewer}, "responsive": True}),
                         html.Div("✋", id="pan-badge", title="Pan is on"),
                     ], style={"flex": "1 1 auto", "minWidth": "0", "position": "relative"}),
                 ], style={"display": "flex", "alignItems": "stretch"}),
@@ -946,11 +1014,33 @@ def init_tagger(server):
                                 "maxWidth": "180px", "whiteSpace": "nowrap", "overflow": "hidden",
                                 "textOverflow": "ellipsis"},
                     style_header={"fontWeight": 600}),
-                html.Div([html.Button("Delete selected", id="del-row", style=btn),
+                html.Div([html.Button("Delete selected", id="del-row", style=btn, **ro),
                           html.Button("Export this recording (CSV)", id="export")], style={"marginTop": "6px"}),
             ], id="side", style={"flex": "0 0 520px", "padding": "8px", "borderLeft": "1px solid #eee"}),
         ], style={"display": "flex", "alignItems": "stretch"}),
     ], style={"fontFamily": "-apple-system, Segoe UI, Helvetica, Arial, sans-serif"})
+
+    # ------------------------------------------------------------ cluster view helpers
+    def _skip(f):           # a callback the cluster view does not have (it never saves anything)
+        return f
+
+    def _only(evs, cl, only):
+        """Events of one cluster ("0", "1", ...), of no cluster ("none"), or all ("all")."""
+        if not viewer or not cl or (only or "all") == "all" or cl.get("error"):
+            return evs
+        lab = cl.get("labels") or {}
+        if only == "none":
+            return [e for e in evs if str(e["id"]) not in lab]
+        return [e for e in evs if str(lab.get(str(e["id"]))) == str(only)]
+
+    def _band(cl, c, alpha=0.22):
+        from .cluster_view import rgba
+        cols = (cl or {}).get("colors") or []
+        return rgba(cols[c % len(cols)], alpha) if cols else CLUSTER_GRAY
+
+    def _short(name, n=40):
+        from .cluster_view import short
+        return short(name, n)
 
     # ------------------------------------------------------------ side panel (browser only)
     app.clientside_callback(
@@ -981,6 +1071,22 @@ def init_tagger(server):
             set_id = int(q.get("set", [0])[0])
         except ValueError:
             rec_id, set_id = 0, 0
+        vq = ""                                          # cluster view: run/K settings kept in the menu links
+        if viewer:
+            from . import cluster_view as CV
+            try:
+                run_id = int(q.get("run", [0])[0])
+                ev_q = int(q["ev"][0]) if "ev" in q else None
+            except ValueError:
+                run_id, ev_q = 0, None
+            run = CV.get_run(run_id)
+            if run is None:
+                return (None, [], None, None, [], [], None, None, [], None, [], None, [], None, [], None, [], [],
+                        html.Span("Clustering run not found (or not finished, or not yours to see).",
+                                  style={"color": "#b91c1c"}), "/experiments", "", {}, None, [], _admin_link())
+            if not rec_id:
+                rec_id, set_id = CV.target(run, ev_q)
+            vq = "".join(f"&{k}={q[k][0]}" for k in ("run", "k", "vk") if k in q)
         ctx, err = load_context(rec_id, set_id)
         try:
             t_at = float(q["t"][0]) if "t" in q else None
@@ -1007,8 +1113,8 @@ def init_tagger(server):
         elif t_at is not None:
             win = clamp_view(segs, off + t_at - WIN_SEC / 2, off + t_at + WIN_SEC / 2)
         return (ctx, evs, A.revision(ctx["set_id"]), win, chopts, vis,
-                _menu("Recording", ctx["rec_options"], ctx["rec_id"], lambda v: f"?rec={v}&set={ctx['set_id']}"),
-                _menu("Annotation set", ctx["set_options"], ctx["set_id"], lambda v: f"?rec={ctx['rec_id']}&set={v}"),
+                _menu("Recording", ctx["rec_options"], ctx["rec_id"], lambda v: f"?rec={v}&set={ctx['set_id']}" + vq),
+                _menu("Annotation set", ctx["set_options"], ctx["set_id"], lambda v: f"?rec={ctx['rec_id']}&set={v}" + vq),
                 chopts, r["opt"], chopts, r["optref"], chopts, r["elec"],
                 [{"label": ch_label(ctx, c), "value": c} for c in vis] or chopts, vis[0] if vis else None,
                 auth_opts, [o["value"] for o in auth_opts],
@@ -1101,25 +1207,100 @@ def init_tagger(server):
                   Input("click", "data"), Input("vis", "value"), Input("mode", "value"), Input("sel", "data"),
                   Input("opts", "value"), Input("authors", "value"), Input("budget", "value"), Input("drag", "data"),
                   State("ctx", "data"), State("rev", "data"), State("allfiles", "value"), State("panst", "data"),
-                  State("authors", "options"))
+                  State("authors", "options"),
+                  *([Input("cl", "data"), Input("cl-show", "value"), Input("cl-only", "value")] if viewer else []))
     def render(events, window, nav, zoom, click, vis, mode, sel, opts, authors_on, budget, drag, ctx, rev, allf,
-               panst, author_opts):
+               panst, author_opts, *cl_args):
         if not ctx or not window:
             return go.Figure(), None
         opts = opts or []
         segs = segments(ctx, allf)
         evs = view_events(ctx, segs, allf, events)
+        extra = {}
+        if viewer:
+            cl, show, only = cl_args
+            evs = _only(evs, cl, only)
+            if cl and show and not cl.get("error"):
+                extra["clusters"] = {int(e): _band(cl, c) for e, c in cl["labels"].items()}
         fig, tmap = build_figure(ctx, segs, evs, window, zoom or {}, click, vis or [], mode, sel,
                                  "long" in opts, authors_on, "author" in opts, int(budget or 8000),
                                  allf=bool(allf), drag=drag or "zoom",
                                  paused=(panst or {}).get("prev") if drag == "pan" else None,
-                                 authors_listed=[o["value"] for o in (author_opts or [])])
+                                 authors_listed=[o["value"] for o in (author_opts or [])], **extra)
         fig.update_layout(uirevision=f"{'all' if allf else ctx['rec_id']}-{nav}")
         return fig, tmap
 
-    @app.callback(Output("table", "data"), Output("table", "selected_rows"), Output("table", "columns"),
-                  Output("table-title", "children"),
-                  Input("events", "data"), Input("sel", "data"), Input("allfiles", "value"), State("ctx", "data"))
+    if viewer:
+        @app.callback(Output("table", "data"), Output("table", "selected_rows"), Output("table", "columns"),
+                      Output("table-title", "children"), Output("table", "style_data_conditional"),
+                      Input("events", "data"), Input("sel", "data"), Input("allfiles", "value"),
+                      Input("cl", "data"), Input("cl-only", "value"), State("ctx", "data"))
+        def table_view(events, sel, allf, cl, only, ctx):
+            if not ctx:
+                return [], [], table_columns([]), "Events", []
+            labels = {t["rec_id"]: t["label"] for t in experiment_tracks(ctx["exp_id"])}
+            evs = _only(A.list_events(ctx["set_id"]), cl, only)
+            rows_ = table_rows(ctx, evs, file_labels=labels)
+            lab = (cl or {}).get("labels") or {}
+            disp = (cl or {}).get("display") or []
+            for r in rows_:
+                c = lab.get(str(r["id"]))
+                r["cluster"] = _short(disp[c]) if c is not None and c < len(disp) else "not clustered"
+                r["_cl"] = c if c is not None else -1
+            cols = table_columns(rows_, True)
+            cols = [dict(c, editable=False) for c in cols]
+            cols.insert(1, {"name": "cluster", "id": "cluster", "editable": False})
+            styles = [{"if": {"filter_query": "{_cl} = %d" % c, "column_id": "cluster"},
+                       "backgroundColor": _band(cl, c, 0.28)} for c in range(len(disp))]
+            title = f"{len(rows_)} event(s) of set '{ctx['set_name']}'" + (
+                "" if (only or "all") == "all" else " in the cluster shown") + " — click a row to go to it"
+            idx = [i for i, r in enumerate(rows_) if r["id"] == sel]
+            return rows_, idx, cols, title, styles
+
+        @app.callback(Output("cl", "data"), Output("cl-title", "children"), Output("cl-legend", "children"),
+                      Output("cl-only", "options"), Output("cl-report", "href"), Output("msg", "children",
+                                                                                        allow_duplicate=True),
+                      Input("url", "search"), prevent_initial_call="initial_duplicate")
+        def cl_load(search):
+            from . import cluster_view as CV
+            q = parse_qs((search or "").lstrip("?"))
+            try:
+                run_id = int(q.get("run", [0])[0])
+                k = int(q["k"][0]) if "k" in q else None
+                vk = int(q["vk"][0]) if "vk" in q else None
+            except ValueError:
+                run_id, k, vk = 0, None, None
+            d = CV.info(run_id, k, vk)
+            if d is None:
+                return None, "", [], [{"label": "all clusters", "value": "all"}], "/reports", no_update
+            if d.get("error"):
+                return d, "", [], [{"label": "all clusters", "value": "all"}], "/reports", _red(d["error"])
+            chips = [html.Span([html.Span(style={"display": "inline-block", "width": "12px", "height": "12px",
+                                                 "borderRadius": "3px", "marginRight": "5px", "verticalAlign": "-1px",
+                                                 "background": d["colors"][c]}),
+                                html.Span(_short(d["display"][c], 60), style={"whiteSpace": "pre-line"})])
+                     for c in range(d["k"])]
+            chips.append(html.Span([html.Span(style={"display": "inline-block", "width": "12px", "height": "12px",
+                                                     "borderRadius": "3px", "marginRight": "5px",
+                                                     "verticalAlign": "-1px", "background": CV.NOT_CLUSTERED}),
+                                    "not clustered"], style={"color": "#6b7280"}))
+            opts_ = ([{"label": "all clusters", "value": "all"}]
+                     + [{"label": _short(d["display"][c]), "value": str(c)} for c in range(d["k"])]
+                     + [{"label": "not clustered", "value": "none"}])
+            rec = "" if d["k"] == d["final_k"] else f" (the run's recommended K is {d['final_k']})"
+            title = f"Clusters of '{d['run_name']}' at K = {d['k']}{rec}"
+            return d, title, chips, opts_, d["report"], no_update
+
+        @app.callback(Output("edit-link", "href"), Input("sel", "data"), Input("ctx", "data"))
+        def edit_link(sel, ctx):
+            if not ctx:
+                return "/tagger/"
+            return f"/tagger/?rec={ctx['rec_id']}&set={ctx['set_id']}" + (f"&ev={sel}" if sel else "")
+
+    @(_skip if viewer else app.callback(
+        Output("table", "data"), Output("table", "selected_rows"), Output("table", "columns"),
+        Output("table-title", "children"),
+        Input("events", "data"), Input("sel", "data"), Input("allfiles", "value"), State("ctx", "data")))
     def table(events, sel, allf, ctx):
         if not ctx:
             return [], [], table_columns([]), "Events"
@@ -1138,6 +1319,8 @@ def init_tagger(server):
 
     # ------------------------------------------------------------ helpers for writes
     def _guard(ctx):
+        if viewer:
+            return "The cluster view is read-only — use ✏ Switch to editing view to make changes."
         if not ctx:
             return "No recording loaded."
         s = A.get_set(ctx["set_id"])
@@ -1260,13 +1443,13 @@ def init_tagger(server):
         return new_window, zoom, out_events, out_rev, msg
 
     # ------------------------------------------------------------ clicks (Add mode)
-    @app.callback(
+    @(_skip if viewer else app.callback(
         Output("click", "data"), Output("events", "data", allow_duplicate=True),
         Output("rev", "data", allow_duplicate=True), Output("msg", "children", allow_duplicate=True),
         Input("graph", "clickData"),
         State("click", "data"), State("mode", "value"), State("ctx", "data"), State("tmap", "data"),
         State("allfiles", "value"),
-        prevent_initial_call=True)
+        prevent_initial_call=True))
     def on_click(cd, click, mode, ctx, tmap, allf):
         if mode != "add" or not cd or not ctx or not tmap:
             return no_update, no_update, no_update, no_update
@@ -1378,8 +1561,9 @@ def init_tagger(server):
                   Input("pan-l", "n_clicks"), Input("pan-r", "n_clicks"),
                   State("window", "data"), State("nav", "data"), State("ctx", "data"), State("events", "data"),
                   State("sel", "data"), State("opts", "value"), State("zoom", "data"), State("allfiles", "value"),
+                  *([State("cl", "data"), State("cl-only", "value")] if viewer else []),
                   prevent_initial_call=True)
-    def xbuttons(a, b, c_, d, e_, f_, pl, pr, window, nav, ctx, events, sel, opts, zoom, allf):
+    def xbuttons(a, b, c_, d, e_, f_, pl, pr, window, nav, ctx, events, sel, opts, zoom, allf, *cl_args):
         if not ctx:
             return (no_update,) * 4
         segs = segments(ctx, allf)
@@ -1400,6 +1584,8 @@ def init_tagger(server):
             win = clamp_view(segs, w0 + step, w1 + step)
         else:
             evs = view_events(ctx, segs, allf, events)
+            if viewer:
+                evs = _only(evs, *cl_args)
             spans = sorted(((s, en, ev["id"]) for ev in evs for s, en in [_ev_span(ev)] if s is not None))
             if not spans:
                 return no_update, no_update, no_update, no_update
@@ -1462,10 +1648,11 @@ def init_tagger(server):
         pad = max(en - s, MIN_WIN_SEC) * 0.07
         return eid, clamp_view(segs, s - pad, en + pad), (nav or 0) + 1
 
-    @app.callback(Output("events", "data", allow_duplicate=True), Output("rev", "data", allow_duplicate=True),
-                  Output("msg", "children", allow_duplicate=True), Output("sel", "data", allow_duplicate=True),
-                  Input("del-row", "n_clicks"), State("sel", "data"), State("ctx", "data"),
-                  prevent_initial_call=True)
+    @(_skip if viewer else app.callback(
+        Output("events", "data", allow_duplicate=True), Output("rev", "data", allow_duplicate=True),
+        Output("msg", "children", allow_duplicate=True), Output("sel", "data", allow_duplicate=True),
+        Input("del-row", "n_clicks"), State("sel", "data"), State("ctx", "data"),
+        prevent_initial_call=True))
     def delete_row(n, sel, ctx):
         if not sel:
             return no_update, no_update, "No row selected.", no_update
@@ -1479,10 +1666,11 @@ def init_tagger(server):
         evs, rev = _reload(ctx)
         return evs, rev, "Deleted selected event.", None
 
-    @app.callback(Output("events", "data", allow_duplicate=True), Output("rev", "data", allow_duplicate=True),
-                  Output("msg", "children", allow_duplicate=True),
-                  Input("table", "data_timestamp"), State("table", "data"), State("events", "data"),
-                  State("ctx", "data"), State("allfiles", "value"), prevent_initial_call=True)
+    @(_skip if viewer else app.callback(
+        Output("events", "data", allow_duplicate=True), Output("rev", "data", allow_duplicate=True),
+        Output("msg", "children", allow_duplicate=True),
+        Input("table", "data_timestamp"), State("table", "data"), State("events", "data"),
+        State("ctx", "data"), State("allfiles", "value"), prevent_initial_call=True))
     def edit_cells(ts, data, events, ctx, allf):
         if not ctx or not data:
             return no_update, no_update, no_update
@@ -1516,11 +1704,12 @@ def init_tagger(server):
         stem = ctx["file_name"].rsplit(".", 1)[0]
         return dict(content=df.to_csv(index=False), filename=f"{stem}_event.csv", type="text/csv")
 
-    @app.callback(Output("ctx", "data", allow_duplicate=True), Output("msg", "children", allow_duplicate=True),
-                  Output("vis", "value", allow_duplicate=True),
-                  Input("save-roles", "n_clicks"), State("role-opt", "value"), State("role-optref", "value"),
-                  State("role-elec", "value"), State("ctx", "data"), State("vis", "value"),
-                  prevent_initial_call=True)
+    @(_skip if viewer else app.callback(
+        Output("ctx", "data", allow_duplicate=True), Output("msg", "children", allow_duplicate=True),
+        Output("vis", "value", allow_duplicate=True),
+        Input("save-roles", "n_clicks"), State("role-opt", "value"), State("role-optref", "value"),
+        State("role-elec", "value"), State("ctx", "data"), State("vis", "value"),
+        prevent_initial_call=True))
     def save_roles(n, ro, rr, re_, ctx, vis):
         if not ctx:
             return no_update, no_update, no_update
@@ -1539,7 +1728,7 @@ def init_tagger(server):
     # before it is finished. With several threads per worker, a second request in that moment was answered
     # with "dash is not a registered library" and the page stayed blank. Do it now, before any request.
     try:
-        with server.test_request_context("/tagger/"):
+        with server.test_request_context(base):
             app._setup_server()
     except Exception as e:  # noqa: BLE001  (private Dash API: fall back to Dash's own lazy setup)
         import logging

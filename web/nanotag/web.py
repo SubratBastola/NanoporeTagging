@@ -111,6 +111,7 @@ def create_app():
     _register_routes(app)
     from .tagger import init_tagger
     init_tagger(app)
+    init_tagger(app, viewer=True)       # the read-only cluster view (/cluster-view/), opened from a cluster report
     return app
 
 
@@ -1117,6 +1118,7 @@ def _register_routes(app):
                          "names": url_for("api_cluster_name", run_id=rid),
                          "colors": url_for("api_cluster_colors", run_id=rid),
                          "explore": url_for("api_cluster_explore", run_id=rid),
+                         "point": url_for("api_cluster_point", run_id=rid),
                          "zip": (url_for("cluster_k_zip", run_id=rid, k=k) if view["chosen"]
                                  else url_for("cluster_zip", run_id=rid)),
                          "labels": (url_for("cluster_k_labels_csv", run_id=rid, k=k) if view["chosen"]
@@ -1279,6 +1281,29 @@ def _register_routes(app):
         names, colors = _cluster_names(run_id), RV.run_colors(run_id)
         return jsonify({"ok": True, "names": names, "colors": colors,
                         "figs": _named_figures(run, names, colors, _view_from_request(run, d))})
+
+    @app.get("/api/cluster/<int:run_id>/point")
+    def api_cluster_point(run_id):
+        """One point of a report's 3D plot (point j of cluster c's trace at K): its event, the run's feature
+        values, whether the event changed after the run, and the signal around it (report_views.point_info)."""
+        from . import report_views as RV
+        run = _run_or_404(run_id)
+        if run["status"] != "done":
+            abort(404)
+        try:
+            k, c, j = int(request.args["k"]), int(request.args["c"]), int(request.args["j"])
+        except (KeyError, ValueError):
+            return jsonify({"error": "k, c and j must be numbers"}), 400
+        try:
+            d = RV.point_info(run, k, c, j)
+        except IndexError:
+            return jsonify({"error": "no such point"}), 404
+        except RV.SweepUnavailable as e:
+            return jsonify({"error": str(e)}), 409
+        if d.get("event") and d["status"] != "deleted":
+            d["viewer"] = (f"/cluster-view/?run={run_id}&k={k}&ev={d['event']['id']}"
+                           f"&vk={int(request.args.get('vk') or run['final_k'] or k)}")
+        return jsonify(d)
 
     @app.get("/api/cluster/<int:run_id>/explore")
     def api_cluster_explore(run_id):

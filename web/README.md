@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.16.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.17.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.16.tar.gz
-cd nanotag-0.1.16
+tar xzf nanotag-0.1.17.tar.gz
+cd nanotag-0.1.17
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -302,6 +302,24 @@ Outputs:
     run's row). It is made the first time it is opened (a few seconds) and kept with the run. It says
     "Chosen K" everywhere and names the K the bootstrap LRT recommended; the run itself, its labels and
     its recommended report are not changed.
+  - **The event behind a point.** Beside both 3D plots a panel shows the event under the mouse: the
+    signal around it on the Optical, OpticalRe and electrical channels with its landmarks (O1–O3,
+    R1–R3, E1–E4), its file, row and the feature values that were clustered. Clicking a point keeps it
+    there (it is drawn as a ring; Esc lets go) and **◀ ▶** step through the events of its cluster.
+    **Show graph** (ticked by default) turns the preview off: then hovering does nothing and a click
+    shows the details without the graph. **Show radar** adds a radar plot of every feature of the event,
+    as its rank among all events of the run (centre lowest, edge highest), with the cluster's median
+    ranks dashed for comparison. Tooltips only say which cluster, file and row a point is. If the event
+    was edited or deleted after the run, the panel says so. Both settings are remembered by the browser.
+  - **View in Tagger** opens the **cluster view** in a new tab: the Tagger with all files of the event's
+    experiment, centred on that event, every event banded in its cluster's color (gray: not clustered),
+    the cluster legend, a cluster column in the events table, **Show events of** to keep one cluster
+    (◀ Prev / Next event ▶ then step through that cluster) and **Show cluster annotations** to turn the
+    bands off. Navigation is the Tagger's (thumbwheels, Pan, middle button, zoom buttons); the editing
+    controls are greyed out and nothing can be saved from it. **✏ Switch to editing view** opens the
+    selected event in the normal Tagger; **↩ Go to cluster report** goes back to the report (and K) you
+    came from. The cluster view uses the Tagger's own code, and the editing Tagger is unchanged
+    (`tests/tagger_fingerprint.py` compares it with an earlier release, page, callbacks and drawings).
   - Nothing is clustered again for any of this. The plots are redrawn from the run's saved files when
     the report is opened, with clustering.py's own figure functions (in the K Selection figure only the
     pie is redrawn, the BIC curve is kept from the original picture). The clusters at the other K values

@@ -1,4 +1,4 @@
-"""Tests for the 0.1.16 changes (clustering report), on a throw-away server with synthetic data.
+"""Tests for the 0.1.16 and 0.1.17 changes (clustering report, cluster view), on a throw-away server with synthetic data.
 
     python tests/report_test.py [--chromium /path/to/chrome]      (from the source/release folder, inside the venv)
 
@@ -7,9 +7,13 @@
   2. Cluster names with several lines (\\n, ✎²) and cluster colors (per K, palette, reset), schema v4.
   3. The clusters at every K: saved by new runs, recovered exactly for older runs; Explore-other-K data.
   4. A full report at a chosen K, with its ZIP and labels CSV.
-  5. In a real browser (skipped without Playwright): two pencils per cluster, names and colors drawn in
+  5. The event behind a point of a 3D plot (0.1.17): its run values, the signal around it, its status
+     (edited / deleted after the run); the read-only cluster view (/cluster-view/) and its callbacks.
+  6. In a real browser (skipped without Playwright): two pencils per cluster, names and colors drawn in
      the tables and plots, the Explore tab's axis choices and size, the 3D plots rotating after many
-     renames (also on the right part of the Explore plot), the print snapshot of the 3D Explorer.
+     renames (also on the right part of the Explore plot), the print snapshot of the 3D Explorer; the
+     event panel (hover, click, radar, ◀ ▶, View in Tagger) and the cluster view (bands in the cluster colors,
+     legend, cluster column, filter, greyed edit controls).
 """
 import argparse
 import io
@@ -180,7 +184,75 @@ print(RV.chosen_labels_frame(run, RV.load_sweep(run), {fk}).to_json(orient='reco
     d = ok(s.post(api + "/colors", json={"k": ck, "cluster": 0, "color": "#8B4513", "view_k": ck}), "chosen color").json()
     assert {"ksel", "pairs", "sankey"} <= set(d["figs"]), sorted(d["figs"])
     print(f"  report at chosen K = {ck} (built in {t_build:.1f} s): wording, ZIP, labels CSV matched to the events")
+    check_points(srv, s, run)
     return ck
+
+
+def check_points(srv, s, run):
+    """0.1.17: the event behind a 3D point, and the cluster view's server side."""
+    base, rid, fk = srv.base, run["id"], run["final_k"]
+    labels = pd.read_csv(io.BytesIO(ok(s.get(f"{base}/cluster/{rid}/labels.csv"), "labels").content))
+    by_id = dict(zip(labels["db_event_id"], labels["cluster"]))
+    seen = 0
+    for c in range(fk):
+        for j in (0, 1):
+            r = s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": c, "j": j})
+            if r.status_code == 404:
+                continue
+            d = ok(r, "point").json()
+            assert d["cluster"] == c and d["status"] == "ok" and d["event"], d
+            assert by_id[d["event"]["id"]] == f"C{c}", (c, j, d["event"])       # the point is that cluster's event
+            assert len(d["trace"]["channels"]) == 3 and all(len(ch["t"]) > 10 for ch in d["trace"]["channels"])
+            assert {m["label"] for ch in d["trace"]["channels"] for m in ch["marks"]} >= {"O1", "O3", "E1", "E4"}
+            assert d["viewer"] == f"/cluster-view/?run={rid}&k={fk}&ev={d['event']['id']}&vk={fk}", d["viewer"]
+            rd = d["radar"]
+            assert sorted(rd["features"]) == sorted(d["features"]) and len(rd["event"]) == len(rd["cluster_median"]) == len(rd["features"])
+            assert all(v is None or 0 <= v <= 1 for v in rd["event"] + rd["cluster_median"]), rd
+            seen += 1
+    assert seen >= fk, seen
+    assert s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 10 ** 6}).status_code == 404
+    assert s.get(f"{base}/api/cluster/{rid}/point", params={"k": "x", "c": 0, "j": 0}).status_code == 400
+    # an event edited after the run, and one deleted after it
+    d0 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 0}), "p0").json()
+    d1 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 1}), "p1").json()
+    srv.py(f"""
+from nanotag import annotations as A
+e = A.get_event({d0['event']['id']}); A.update_event(e['id'], {{'notes': 'edited after the run'}}, e['version'], 'oguz')
+A.delete_events([{d1['event']['id']}], 'oguz')""")
+    e0 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 0}), "p0b").json()
+    e1 = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": fk, "c": 0, "j": 1}), "p1b").json()
+    assert e0["status"] == "changed" and e0["trace"], e0["status"]
+    assert e1["status"] == "deleted" and e1["trace"] is None and "viewer" not in e1, e1["status"]
+    srv.py(f"""
+from nanotag.db import db, tx
+with db() as con, tx(con): con.execute('UPDATE events SET deleted=0 WHERE id={d1['event']['id']}')""")
+    # another K, through the clusters of every K
+    k2 = 2 if fk != 2 else 3
+    d = ok(s.get(f"{base}/api/cluster/{rid}/point", params={"k": k2, "c": 1, "j": 0}), "point other K").json()
+    assert d["k"] == k2 and d["cluster"] == 1 and d["event"], d
+    # cluster view: the page, and no callback that saves anything (the editing Tagger keeps all of its own)
+    ok(s.get(f"{base}/cluster-view/", params={"run": rid, "k": fk, "ev": d0["event"]["id"], "vk": fk}), "cluster view")
+    dv = ok(s.get(f"{base}/cluster-view/_dash-dependencies"), "viewer deps").json()
+    dt = ok(s.get(f"{base}/tagger/_dash-dependencies"), "tagger deps").json()
+    ins_v = {i["id"] + "." + i["property"] for cb in dv for i in cb["inputs"]}
+    ins_t = {i["id"] + "." + i["property"] for cb in dt for i in cb["inputs"]}
+    for w in ("del-row.n_clicks", "save-roles.n_clicks", "graph.clickData", "table.data_timestamp"):
+        assert w in ins_t and w not in ins_v, w
+    assert {"cl.data", "cl-show.value", "cl-only.value"} <= ins_v
+    assert not {"cl.data", "cl-show.value", "cl-only.value"} & ins_t
+    info = json.loads(srv.py(f"""
+import json
+from flask_login import login_user
+from nanotag.web import create_app
+from nanotag import auth, cluster_view as CV
+app = create_app()
+with app.test_request_context():
+    login_user(auth.User(auth.get_user_row('oguz')))
+    d = CV.info({rid}, {fk}, {fk})
+print(json.dumps(dict(k=d['k'], colors=d['colors'], report=d['report'], n=len(d['labels']))))"""))
+    assert info["n"] == run["n_events"] and info["colors"][0] == "#00A6A6" and info["report"] == f"/cluster/{rid}/report", info
+    print(f"  points of the 3D plots -> their events ({seen} checked), edited/deleted after the run flagged; "
+          "cluster view has no saving callbacks")
 
 
 def check_browser(srv, run, ck, chromium):
@@ -260,7 +332,10 @@ def check_browser(srv, run, ck, chromium):
         # Explore other K: sized to the page, axis choices, rotation on its right part, report link
         pg.click("#btn-explore")
         pg.wait_for_function("!document.getElementById('nt-ex-x').disabled", timeout=60000)
-        pg.wait_for_function("document.getElementById('exploreK3d')._fullLayout.width > 1000", timeout=15000)
+        # the plot fills its column (beside the event panel); drawn while hidden it was 700 px
+        pg.wait_for_function("(() => { const g = document.getElementById('exploreK3d'); "
+                             "return g._fullLayout.width > 0.95 * g.parentNode.clientWidth && "
+                             "g.parentNode.clientWidth > 750; })()", timeout=15000)
         w = pg.evaluate("document.getElementById('exploreK3d')._fullLayout.width")
         pg.select_option("#nt-ex-x", "OSC")
         time.sleep(0.8)
@@ -281,7 +356,82 @@ def check_browser(srv, run, ck, chromium):
         assert f"chosen K = {ck}" in pg.locator("#nt-chosen-banner").inner_text()
         assert not errors, "browser errors:\n" + "\n".join(errors)
         print("  [browser] chosen-K report opens with its banner; no browser errors")
+
+        # 0.1.17: event panel beside the 3D Explorer
+        pg.goto(f"{srv.base}/cluster/{rid}/report", referer=srv.base + "/experiments")
+        pg.wait_for_function("document.querySelector('.nt-ev-panel')", timeout=60000)
+        time.sleep(1)
+        tip = pg.evaluate("document.getElementById('explorer3d').data[0].text[0]")
+        assert " · " in tip and "<br>" not in tip, tip
+        pg.evaluate("document.getElementById('explorer3d').emit('plotly_hover', {points: [{curveNumber: 0, pointNumber: 0}]})")
+        pg.wait_for_function("document.querySelector('.nt-ev-info').textContent.indexOf(', row ') > 0", timeout=30000)
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-canvas')).display") == "block"
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-radar')).display") == "block"
+        pg.locator(".nt-ev-radar-show").first.uncheck()
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-radar')).display") == "none"
+        pg.locator(".nt-ev-radar-show").first.check()
+        pg.evaluate("document.getElementById('explorer3d').emit('plotly_click', {points: [{curveNumber: 0, pointNumber: 2}]})")
+        pg.wait_for_function("document.querySelector('.nt-ev-pos').textContent.indexOf('3 of') === 0", timeout=30000)
+        sizes = pg.evaluate("document.getElementById('explorer3d').data[0].marker.size")
+        assert isinstance(sizes, list) and sizes[2] > sizes[0], sizes
+        pg.locator(".nt-ev-next").first.click()
+        pg.wait_for_function("document.querySelector('.nt-ev-pos').textContent.indexOf('4 of') === 0", timeout=30000)
+        view = pg.locator(".nt-ev-view").first.get_attribute("href")
+        assert view and view.startswith(f"/cluster-view/?run={rid}&k={run['final_k']}&ev="), view
+        pg.keyboard.press("Escape")
+        pg.wait_for_function("typeof document.getElementById('explorer3d').data[0].marker.size === 'number'")
+        pg.locator(".nt-ev-show").first.uncheck()
+        pg.evaluate("document.getElementById('explorer3d').emit('plotly_hover', {points: [{curveNumber: 1, pointNumber: 0}]})")
+        time.sleep(0.6)
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-canvas')).display") == "none"
+        assert pg.evaluate("getComputedStyle(document.getElementById('explorer3d-print-img')).display") == "none"
+        pg.locator(".nt-ev-show").first.check()
+        print("  [browser] event panel: short tooltips, hover preview with graph and radar, click keeps it (ring), ◀ ▶, "
+              "Esc, Show graph off")
+
+        # 0.1.17: the cluster view
+        pg.goto(srv.base + view, referer=f"{srv.base}/cluster/{rid}/report")
+        pg.wait_for_function("document.querySelector('#graph .js-plotly-plot') && "
+                             "document.querySelector('#graph .js-plotly-plot').data.some(t => t.name === 'clusters')",
+                             timeout=60000)
+        time.sleep(1)
+        bands = pg.evaluate("Array.from(new Set(document.querySelector('#graph .js-plotly-plot').data"
+                            ".filter(t => t.name === 'clusters').map(t => t.marker.color)))")
+        assert "rgba(0,166,166,0.22)" in bands, bands                        # C0's color from the report
+        assert pg.locator("#cl-legend > span").count() == run["final_k"] + 1
+        assert pg.evaluate("document.getElementById('mode').disabled") is True
+        assert pg.evaluate("document.getElementById('del-row').disabled") is True
+        assert pg.evaluate("document.querySelector('.nt-wheel.v') !== null && document.querySelector('.nt-wheel.h') !== null")
+        assert pg.locator("#cl-report").get_attribute("href") == f"/cluster/{rid}/report"
+        assert pg.locator("#edit-link").get_attribute("href").startswith("/tagger/?rec=")
+        col = "#table tbody tr td[data-dash-column='cluster']"
+        pg.wait_for_function(f"document.querySelectorAll(\"{col}\").length > 0", timeout=30000)
+        n_all = pg.evaluate(f"document.querySelectorAll(\"{col}\").length")
+        pg.click("#cl-only")
+        pg.locator(".dash-dropdown-option").nth(1).click()                 # the first cluster, C0
+        pg.wait_for_function(f"document.querySelectorAll(\"{col}\").length < {n_all}", timeout=30000)
+        cl_col = pg.evaluate(f"Array.from(document.querySelectorAll(\"{col}\")).map(td => td.textContent)")
+        assert cl_col and all(x.startswith("C0") for x in cl_col), cl_col[:5]
+        # ◀ Prev / Next ▶ event go through the cluster shown
+        sel_cl = ("(() => { const r = Array.from(document.querySelectorAll('#table tbody tr'))"
+                  ".find(tr => tr.querySelector('input:checked')); "
+                  "return r ? r.querySelector(\"td[data-dash-column='cluster']\").textContent : null; })()")
+        for _ in range(3):
+            before = pg.evaluate("document.querySelector('#graph .js-plotly-plot').layout.xaxis.range.join()")
+            pg.click("#next-ev")
+            pg.wait_for_function(f"document.querySelector('#graph .js-plotly-plot').layout.xaxis.range.join() !== '{before}'",
+                                 timeout=30000)
+            time.sleep(0.5)
+            got = pg.evaluate(sel_cl)
+            assert got and got.startswith("C0"), got
+        pg.locator("#cl-show input").uncheck()
+        pg.wait_for_function("!document.querySelector('#graph .js-plotly-plot').data.some(t => t.name === 'clusters')",
+                             timeout=30000)
+        assert not errors, "browser errors:\n" + "\n".join(errors)
+        print("  [browser] cluster view: bands in the report's colors, legend, cluster column and filter, "
+              "thumbwheels, greyed edit controls, links back to the report and to the editing Tagger")
         b.close()
+
 
 
 def main():

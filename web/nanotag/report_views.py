@@ -479,10 +479,20 @@ def chosen_wording(doc, k, fk, k_bic):
     return doc
 
 
-def chosen_labels_frame(run, sw, k):
-    """labels.csv at K = k: the same columns as the run's labels.csv (annotation_set, file_name, event_id,
-    db_event_id, cluster), matched to the events through the input files the run was made from."""
+_pooled_cache = {}
+
+
+def pooled_events(run):
+    """For every event the run clustered (pooled_cluster_labels.csv, in its order): its annotation set,
+    recording file, event number and database event id, matched through the input files the run was made
+    from. Cached per run."""
     out_dir = Path(run["out_dir"])
+    pooled_p = out_dir / "pooled_cluster_labels.csv"
+    key = (int(run["id"]), _stamp(pooled_p))
+    with LOCK:
+        if key in _pooled_cache:
+            return _pooled_cache[key]
+    pooled = pd.read_csv(pooled_p, usecols=["source_file", "source_row"])
     in_dir = out_dir / "inputs"
     set_ids = jload(run.get("set_ids_json"), []) or []
     with db() as con:
@@ -495,10 +505,8 @@ def chosen_labels_frame(run, sw, k):
             (run["id"],)) if r["event_no"] is not None}
     from .jobs import _slug
     prefixes = [(f"{_slug(exp['name'])}__{_slug(sets[s]['name'])}__", s) for s in set_ids if s in sets]
-    inputs = {}
-    lab = sw.labels_by_k[int(k)]
-    out = []
-    for i, r in enumerate(sw.pooled[["source_file", "source_row"]].itertuples(index=False)):
+    inputs, out = {}, []
+    for r in pooled.itertuples(index=False):
         fname = os.path.basename(str(r.source_file))
         if fname not in inputs:
             try:
@@ -513,13 +521,166 @@ def chosen_labels_frame(run, sw, k):
             ev_no = df.iloc[j]["event_id"]
             file_name = df.iloc[j]["file_name"]
         ev_no = int(ev_no) if ev_no is not None and pd.notna(ev_no) else None
-        out.append({"annotation_set": sets[sid]["name"] if sid in sets else "", "file_name": file_name,
-                    "event_id": ev_no, "db_event_id": known.get((sid, file_name, ev_no)),
-                    "cluster": f"C{int(lab[i])}"})
+        out.append({"set_id": sid, "annotation_set": sets[sid]["name"] if sid in sets else "",
+                    "file_name": file_name, "event_id": ev_no, "db_event_id": known.get((sid, file_name, ev_no)),
+                    "source_file": fname, "source_row": int(r.source_row)})
+    with LOCK:
+        _pooled_cache[key] = out
+        while len(_pooled_cache) > 8:
+            _pooled_cache.pop(next(iter(_pooled_cache)))
+    return out
+
+
+def chosen_labels_frame(run, sw, k):
+    """labels.csv at K = k: the same columns as the run's labels.csv (annotation_set, file_name, event_id,
+    db_event_id, cluster), matched to the events through the input files the run was made from."""
+    lab = sw.labels_by_k[int(k)]
+    out = [{"annotation_set": e["annotation_set"], "file_name": e["file_name"], "event_id": e["event_id"],
+            "db_event_id": e["db_event_id"], "cluster": f"C{int(lab[i])}"} for i, e in enumerate(pooled_events(run))]
     df = pd.DataFrame(out, columns=["annotation_set", "file_name", "event_id", "db_event_id", "cluster"])
     df["event_id"] = df["event_id"].astype("Int64")
     df["db_event_id"] = df["db_event_id"].astype("Int64")
     return df.sort_values(["annotation_set", "file_name", "event_id"], kind="stable").reset_index(drop=True)
+
+
+# ------------------------------------------------------------------ one point of a 3D plot: its event and trace
+def labels_at(run, k):
+    """Cluster of every clustered event at K (the recommended K from the run's own file, others from the sweep)."""
+    k = int(k)
+    if k == int(run.get("final_k") or 0):
+        p = Path(run["out_dir"]) / "pooled_cluster_labels.csv"
+        return pd.read_csv(p, usecols=["cluster"])["cluster"].to_numpy(dtype=int)
+    return load_sweep(run).labels_by_k[k]
+
+
+def point_index(run, k, c, j):
+    """Row of pooled_cluster_labels.csv shown as point j of cluster c's trace at K (traces list a cluster's
+    events in file order, as clustering.py builds them)."""
+    idx = np.flatnonzero(labels_at(run, k) == int(c))
+    if not 0 <= int(j) < len(idx):
+        raise IndexError("no such point")
+    return int(idx[int(j)]), len(idx)
+
+
+def run_read_at(run):
+    """When the run read its events (its job started); an event saved after that changed after the run."""
+    with db() as con:
+        j = one(con, "SELECT started_at FROM jobs WHERE id=?", (run["job_id"],)) if run.get("job_id") else None
+    return float((j and j["started_at"]) or run.get("created_at") or 0)
+
+
+def radar(run, pooled, feats, k, c, i):
+    """Where the event stands on every feature of the run, as a rank among all events the run clustered
+    (0 = lowest value, 1 = highest), with the median rank of its cluster's events for comparison. Ranks
+    put features with different units and skewed spreads on one scale."""
+    from . import vendor
+    try:
+        lab_of = vendor.clustering()._feature_label
+    except Exception:   # noqa: BLE001
+        lab_of = str
+    labels = labels_at(run, k)
+    in_c = labels == int(c)
+    ev, med = [], []
+    for f in feats:
+        v = pooled[f].to_numpy(dtype=float)
+        ok = np.isfinite(v)
+        n = int(ok.sum())
+        if n == 0:
+            ev.append(None)
+            med.append(None)
+            continue
+        srt = np.sort(v[ok])
+        lo = np.searchsorted(srt, v, side="left")
+        hi = np.searchsorted(srt, v, side="right")
+        mid = (lo + hi - 1) / 2.0                     # 0-based rank; ties share their middle rank
+        rank = np.where(ok, mid / (n - 1) if n > 1 else 0.5, np.nan)
+        ev.append(None if not np.isfinite(rank[i]) else round(float(rank[i]), 4))
+        rc = rank[in_c & ok]
+        med.append(round(float(np.median(rc)), 4) if len(rc) else None)
+    return {"features": feats, "labels": [lab_of(f) for f in feats], "event": ev, "cluster_median": med}
+
+
+TRACE_MARGIN = 0.5          # signal shown around an event: half its length on each side
+TRACE_POINTS = 700          # points per channel (min/max envelope beyond that)
+
+
+def point_info(run, k, c, j):
+    """Everything the report's event panel shows for one point: the event, the run's feature values,
+    whether the event changed after the run, and the signal around it (three channels, landmarks)."""
+    from . import store
+    i, n_c = point_index(run, k, c, j)
+    pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
+    feats = [f for f in pooled.columns if f not in ("source_file", "source_row", "cluster")]
+    row = pooled.iloc[i]
+    pe = pooled_events(run)[i]
+    out = {"k": int(k), "cluster": int(c), "j": int(j), "n_in_cluster": n_c,
+           "file": pe["source_file"], "row": pe["source_row"], "set": pe["annotation_set"],
+           "features": {f: (None if pd.isna(row[f]) else float(row[f])) for f in feats},
+           "event": None, "status": "missing", "trace": None}
+    out["radar"] = radar(run, pooled, feats, int(k), int(c), i)
+    eid = pe["db_event_id"]
+    if eid is None:
+        return out
+    with db() as con:
+        e = one(con, "SELECT * FROM events WHERE id=?", (int(eid),))
+        rec = one(con, "SELECT * FROM recordings WHERE id=?", (e["recording_id"],)) if e else None
+    if e is None:
+        return out
+    out["event"] = {"id": e["id"], "event_no": e["event_no"], "set_id": e["set_id"], "recording_id": e["recording_id"],
+                    "file_name": rec["file_name"] if rec else pe["file_name"]}
+    if e["deleted"]:
+        out["status"] = "deleted"
+        return out
+    out["status"] = "changed" if (e["updated_at"] or 0) > run_read_at(run) else "ok"
+    if not rec or rec["status"] != "ready" or not rec["zarr_path"]:
+        return out
+    times = [e[t] for t in ("window_start", "window_end", "event_start", "event_plateau", "event_end",
+                            "entry_base_t", "entry_peak_t", "exit_peak_t", "exit_base_t") if e[t] is not None]
+    if e["window_start"] is not None and e["window_end"] is not None:
+        a, b = e["window_start"], e["window_end"]
+    elif times:
+        a, b = min(times), max(times)
+    else:
+        return out
+    span = max(b - a, 0.01)
+    t0, t1 = max(0.0, a - TRACE_MARGIN * span), min(float(rec["duration"]), b + TRACE_MARGIN * span)
+    try:
+        attrs = store.group_attrs(rec["zarr_path"])
+    except Exception:   # noqa: BLE001
+        return out
+    fs, n = float(rec["display_fs"]), int(rec["display_n"])
+    chans = {int(x["index"]): x for x in (jload(rec["channels_json"], []) or attrs.get("channels", []))}
+    marks = {"opt": [("O1", "event_start", "optical_base"), ("O2", "event_plateau", "optical_rise"),
+                     ("O3", "event_end", "optical_end")],
+             "optref": [("R1", "event_start", "opticalre_base"), ("R2", "event_plateau", "opticalre_rise"),
+                        ("R3", "event_end", "opticalre_end")],
+             "elec": [("E1", "entry_base_t", "entry_base"), ("E2", "entry_peak_t", "entry_peak"),
+                      ("E3", "exit_peak_t", "exit_peak"), ("E4", "exit_base_t", "exit_base")]}
+    traces = []
+    for role, ch in (("opt", rec["role_opt"]), ("optref", rec["role_optref"]), ("elec", rec["role_elec"])):
+        if ch is None:
+            continue
+        try:
+            x, y, inf = store.read_window(rec["zarr_path"], int(ch), t0, t1, fs, n, attrs.get("levels", []),
+                                          attrs.get("pyramid_factor", 10), budget=TRACE_POINTS)
+        except Exception:   # noqa: BLE001
+            continue
+        lm = []
+        for lab, tk, vk in marks[role]:
+            if e[tk] is None:
+                continue
+            v = e[vk]
+            if v is None:
+                v = float(store.values_at(rec["zarr_path"], int(ch), [e[tk]], fs, n)[0])
+            lm.append({"label": lab, "t": round(float(e[tk]), 6), "v": None if v is None or not np.isfinite(v) else
+                       float(v)})
+        c_ = chans.get(int(ch), {})
+        traces.append({"role": role, "name": c_.get("name", f"ch{ch}"), "units": c_.get("units", ""),
+                       "t": [round(float(v), 6) for v in np.asarray(x, dtype=float)],
+                       "y": [None if not np.isfinite(v) else float(v) for v in np.asarray(y, dtype=float)],
+                       "marks": lm})
+    out["trace"] = {"t0": t0, "t1": t1, "a": a, "b": b, "channels": traces}
+    return out
 
 
 # ------------------------------------------------------------------ Explore other K: data for the 3D plot
