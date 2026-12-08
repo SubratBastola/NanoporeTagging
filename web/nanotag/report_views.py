@@ -831,7 +831,7 @@ def cluster_medians(run, k):
     after the run are passed over) with the signal around it. Cached with the previews (same stamp)."""
     stamp = preview_stamp(run)
     d = Path(run["out_dir"]) / "nanotag_previews" / stamp
-    f = d / f"medians_K{int(k)}.json"
+    f = d / f"medians2_K{int(k)}.json"
     if f.exists():
         try:
             return json.loads(f.read_text())
@@ -850,7 +850,8 @@ def cluster_medians(run, k):
     for c in range(int(k)):
         idx = np.flatnonzero(labels == c)
         item = {"c": c, "n": int(len(idx)), "pct": round(100.0 * len(idx) / max(n_all, 1), 1),
-                "rank": [None] * len(feats), "value": [None] * len(feats), "example": None}
+                "rank": [None] * len(feats), "value": [None] * len(feats), "example": None,
+                "members": [int(i) for i in idx]}          # rows of pooled_cluster_labels.csv ("Show all events")
         if len(idx):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)          # all-NaN features

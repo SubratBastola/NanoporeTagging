@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.20.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.21.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.20.tar.gz
-cd nanotag-0.1.20
+tar xzf nanotag-0.1.21.tar.gz
+cd nanotag-0.1.21
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -336,7 +336,10 @@ Outputs:
     event** with its signal and landmarks: the event whose ranks are closest to the cluster's median
     ranks (events edited or deleted after the run are passed over). The **Show** box next to the title
     (ticked by default, remembered by the browser) hides the section; unticked, it is also left out of
-    Save as PDF and of Download HTML. In the PDF a card is never split across pages.
+    Save as PDF and of Download HTML. In the PDF a card is never split across pages. **Show all events**
+    (next to Show, off by default) adds a second radar to each card with every event of the cluster as a
+    thin line and the median dashed, for quality control: an event far from the bundle is an outlier
+    worth a look. Unticking it puts the cards back as they were.
   - **⬇ Download HTML** (next to Save as PDF) saves the report as **one HTML file** to send to people
     without a NanoTag account. It opens from disk in any recent browser (Chrome, Edge, Firefox, Safari
     from 2023 on) with no server: the cluster names and colors, the figures, both 3D plots with their

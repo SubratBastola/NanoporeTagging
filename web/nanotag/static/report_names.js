@@ -84,6 +84,7 @@
     '.nt-med-table{border-collapse:collapse;font-size:11.5px;width:100%;margin:4px 0}' +
     '.nt-med-table th,.nt-med-table td{border-bottom:1px solid #f1f5f9;padding:2px 4px;text-align:left}' +
     '.nt-med-table td:last-child,.nt-med-table th:last-child{text-align:right;font-variant-numeric:tabular-nums}' +
+    '.nt-med-all-box{margin-top:2px}' +
     '.nt-med-exh{font-size:11.5px;color:#374151;margin-top:6px}' +
     '.nt-ev-tip{color:#6b7280;font-size:12.5px;text-align:center;margin:4px 0 2px}' +
     '.nt-ev-panel label.nt-ev-ll{display:block;margin-bottom:4px}' +
@@ -1084,7 +1085,9 @@
   // values and its most typical event (closest to the median ranks). "Show" off hides the section, leaves
   // it out of the PDF and of Download HTML.
   var MED_KEY = 'nanotag-show-medians', showMed = true, MED = {}, medSecs = [];
+  var ALL_KEY = 'nanotag-medians-all', showAll = false;   // a second radar per card: every event, thin lines
   try { showMed = window.localStorage.getItem(MED_KEY) !== '0'; } catch (e) {}
+  try { showAll = window.localStorage.getItem(ALL_KEY) === '1'; } catch (e) {}
   function loadMedians(k) {
     if (EXPORT) {
       var d = DATA.medians && DATA.medians[String(k)];
@@ -1134,12 +1137,16 @@
       pts.forEach(function (p, j) { if (j) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
       ctx.closePath();
       if (s.fill) { ctx.fillStyle = rgbaOf(s.color, 0.22); ctx.fill(); }
-      ctx.strokeStyle = s.color; ctx.lineWidth = s.fill ? 1.6 : 2; ctx.stroke();
+      ctx.setLineDash(s.dash || []);
+      ctx.strokeStyle = s.alpha ? rgbaOf(s.color, s.alpha) : s.color;
+      ctx.lineWidth = s.width || (s.fill ? 1.6 : 2); ctx.stroke();
+      ctx.setLineDash([]);
+      if (s.width) return;                                // thin lines: no points
       pts.forEach(function (p) { ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(p[0], p[1], 2.3, 0, 2 * Math.PI); ctx.fill(); });
     });
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#6b7280'; ctx.font = '9.5px sans-serif';
-    ctx.fillText('median rank among the run’s events: centre lowest, edge highest', 6, 12);
+    ctx.fillText(series.title || 'median rank among the run’s events: centre lowest, edge highest', 6, 12);
   }
   function medSection(tab, kOf, where) {
     var host = document.getElementById(tab);
@@ -1153,6 +1160,11 @@
     lab.title = 'Untick to hide this section; it is then also left out of Save as PDF' + (EXPORT ? '.' : ' and of Download HTML.');
     lab.innerHTML = '<input type="checkbox" class="nt-med-show"> Show';
     h.appendChild(lab);
+    var lab2 = document.createElement('label');
+    lab2.className = 'nt-med-toggle';
+    lab2.title = 'Adds a second radar to each card with every event of the cluster as a thin line, to spot outliers.';
+    lab2.innerHTML = '<input type="checkbox" class="nt-med-all"> Show all events';
+    h.appendChild(lab2);
     var body = document.createElement('div');
     body.className = 'card nt-med-body';
     sec.appendChild(h); sec.appendChild(body);
@@ -1166,22 +1178,34 @@
       medSecs.forEach(function (x) { x.sec.querySelector('.nt-med-show').checked = showMed; drawMed(x); });
       exportHref();
     };
+    var ab = lab2.querySelector('input');
+    ab.checked = showAll; ab.disabled = !showMed;
+    ab.onchange = function () {
+      showAll = ab.checked;
+      try { window.localStorage.setItem(ALL_KEY, showAll ? '1' : '0'); } catch (e) {}
+      medSecs.forEach(function (x) { x.sec.querySelector('.nt-med-all').checked = showAll; drawMed(x); });
+    };
     medSecs.push(st);
     drawMed(st);
   }
   function drawMed(st) {
     st.sec.classList.toggle('nt-med-off', !showMed);
     st.body.style.display = showMed ? '' : 'none';
+    st.sec.querySelector('.nt-med-all').disabled = !showMed;
     if (!showMed) return;
     var k = st.kOf();
     if (k == null) return;
-    var want = k + '|' + JSON.stringify(names[String(k)] || {}) + '|' + paletteFor(k).join();
+    var want = k + '|' + JSON.stringify(names[String(k)] || {}) + '|' + paletteFor(k).join() + '|' + showAll;
     if (st.drawn === want) return;
     st.drawn = want;
     st.body.innerHTML = '<div class="nt-note">Loading the clusters at K = ' + k + '…</div>';
     loadMedians(k).then(function (d) {
       if (st.drawn !== want) return;
       fillMed(st, d);
+      if (showAll) {
+        loadManifest().then(function (m) { if (st.drawn === want) fillAll(st, d, m); },
+          function (e) { if (st.drawn === want) fillAll(st, d, null, e.message); });
+      }
     }, function (e) {
       st.drawn = null;
       st.body.innerHTML = '<div class="nt-note">Not available: ' + esc(e.message) + '</div>';
@@ -1218,6 +1242,11 @@
       card.appendChild(t);
       var rc = document.createElement('canvas'); card.appendChild(rc);
       radarOn(rc, 290, 250, d.features, [{vals: c.rank, color: colorOf(k, c.c), fill: true}]);
+      if (showAll) {
+        var ac = document.createElement('div'); ac.className = 'nt-med-all-box'; ac.dataset.c = c.c;
+        ac.innerHTML = '<div class="nt-note">Loading the events…</div>';
+        card.appendChild(ac);
+      }
       var tb = document.createElement('table'); tb.className = 'nt-med-table';
       tb.innerHTML = '<tr><th>feature</th><th>median</th></tr>' + d.features.map(function (f, i) {
         return '<tr><td>' + esc(d.feature_labels[i] || f) + '</td><td>' + fmtV(c.value[i]) + '</td></tr>';
@@ -1237,6 +1266,24 @@
       grid.appendChild(card);
     });
     B.appendChild(grid);
+  }
+  // "Show all events": every event of the cluster as a thin line over its median (dashed), to spot outliers
+  function fillAll(st, d, man, err) {
+    var k = d.k;
+    Array.prototype.forEach.call(st.body.querySelectorAll('.nt-med-all-box'), function (box) {
+      var c = d.clusters[+box.dataset.c];
+      box.innerHTML = '';
+      if (!man || !man.ranks || !c.members) {
+        box.innerHTML = '<div class="nt-note">All events: not available' + (err ? ' (' + esc(err) + ')' : '') + '.</div>';
+        return;
+      }
+      var cv = document.createElement('canvas'); box.appendChild(cv);
+      var col = colorOf(k, c.c), alpha = c.n > 500 ? 0.12 : (c.n > 100 ? 0.22 : 0.4);
+      var series = c.members.map(function (i) { return {vals: man.ranks[i], color: col, width: 0.6, alpha: alpha}; });
+      series.push({vals: c.rank, color: '#111827', width: 1.4, dash: [4, 3]});
+      series.title = 'all ' + c.n + ' events (thin lines); dashed: the median';
+      radarOn(cv, 290, 250, d.features, series);
+    });
   }
   function exportHref() {
     var a = document.getElementById('nt-export-btn');

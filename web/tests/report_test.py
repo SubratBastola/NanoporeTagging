@@ -207,6 +207,8 @@ def check_medians(srv, s, run, ck):
     for k in (fk, ck):
         d = ok(s.get(f"{base}/api/cluster/{rid}/medians", params={"k": k}), "medians").json()
         assert d["k"] == k and len(d["clusters"]) == k and sum(c["n"] for c in d["clusters"]) == run["n_events"] == d["n"]
+        members = sorted(i for c in d["clusters"] for i in c["members"])
+        assert members == list(range(d["n"])) and all(len(c["members"]) == c["n"] for c in d["clusters"])
         F = len(d["features"])
         for c in d["clusters"]:
             assert len(c["rank"]) == len(c["value"]) == F and all(v is None or 0 <= v <= 1 for v in c["rank"]), c["rank"]
@@ -587,8 +589,16 @@ def check_browser(srv, run, ck, chromium):
         # 0.1.20: Cluster median properties
         pg.wait_for_function(f"document.querySelectorAll('#tab-report .nt-med-card').length === {run['final_k']}", timeout=60000)
         assert pg.locator("#tab-report .nt-med canvas").count() >= 1 + 2 * run["final_k"] - 1
+        assert not pg.locator("#tab-report .nt-med-all").is_checked() and pg.locator("#tab-report .nt-med-all-box").count() == 0
+        pg.locator("#tab-report .nt-med-all").check()                      # Show all events: a second radar per card
+        pg.wait_for_function(f"document.querySelectorAll('#tab-report .nt-med-all-box canvas').length === {run['final_k']}",
+                             timeout=60000)
+        assert pg.locator("#tab-explore .nt-med-all").is_checked()
+        pg.locator("#tab-report .nt-med-all").uncheck()
+        pg.wait_for_function("document.querySelectorAll('.nt-med-all-box').length === 0", timeout=10000)
         pg.locator("#tab-report .nt-med-show").uncheck()
         assert pg.evaluate("getComputedStyle(document.querySelector('#tab-report .nt-med-body')).display") == "none"
+        assert pg.locator("#tab-report .nt-med-all").is_disabled()
         assert pg.locator("#nt-export-btn").get_attribute("href").endswith("?medians=0")
         pg.emulate_media(media="print")
         assert pg.evaluate("getComputedStyle(document.querySelector('#tab-report .nt-med')).display") == "none"
@@ -600,8 +610,9 @@ def check_browser(srv, run, ck, chromium):
         pg.wait_for_function(f"document.querySelectorAll('#tab-explore .nt-med-card').length === {ck}", timeout=60000)
         pg.evaluate("showReportTab('report')")
         assert first and not errors, "browser errors:\n" + "\n".join(errors)
-        print("  [browser] Cluster median properties at the report's K and at Explore's K; unticked: hidden, "
-              "not printed, left out of Download HTML")
+        print("  [browser] Cluster median properties at the report's K and at Explore's K; Show all events adds "
+              "a radar of every event per card and goes away when unticked; Show unticked: hidden, not printed, "
+              "left out of Download HTML")
         print("  [browser] Live preview: a click unticks it and the panel stays on that event; ticking it or Esc "
               "follows the mouse again; tip under the plot; radar legend names the cluster")
 
