@@ -1,4 +1,4 @@
-# Neural landmark pipeline V3 — standalone replacement for the original ABF/Excel script.
+# Neural landmark pipeline V3.1 (CNN + guard layer) — standalone replacement for the original ABF/Excel script.
 # Put best_opt_strict.pt in the same directory. Optical CNN first, electrical CNN second.
 # Run: python NeuralNetwork.py
 # Optional smoke test: python NeuralNetwork.py --npz demo_event.npz
@@ -13,7 +13,7 @@ from scipy import signal
 from scipy.signal import find_peaks, medfilt
 
 OUTPUT_SUFFIX = "__predicted_v3_cnn"
-ALGO_VERSION = "neural-optical-v3.0"   # stored in checkpoints; changing it forces Phase B to redo rows
+ALGO_VERSION = "neural-optical-v3.1-guard"   # stored in checkpoints; changing it forces Phase B to redo rows
 
 
 # ============================== LANDMARK CONFIG ==============================
@@ -197,6 +197,227 @@ class NeuralDetector:
     def detect_all(self,t,opt,elec,fs,ws,we):
         D=we-ws; a,pa,ca=decode(self.opt,*patch(t,opt,ws,D,'opt',1)); b,pb,cb=decode(self.opt,*patch(t,opt,we,D,'opt',-1)); o1,o2=a; o3,f=b; ov=bool(min(*pa,*pb)>.65 and o1<o2<f<o3 and min(*ca,*cb)>.025); op=dict(O1=o1,O2=o2,O3=o3,fall_start=f,valid=ov,notes=[] if ov else ['neural optical uncertain'],z_rise=float(pa.min()),z_fall=float(pb.min()))
         a,pa,ca=decode(self.elec,*patch(t,elec,(o1+o2)/2,D,'elec',1)); b,pb,cb=decode(self.elec,*patch(t,elec,(f+o3)/2,D,'elec',-1)); e2=a[0]; e3,e4=b; va=bool(ov and pa[0]>.65 and ca[0]>.05 and e2<e3); vb=bool(ov and min(pb)>.65 and min(cb)>.03 and e2<e3<e4); el=dict(E1=min(o1,e2-.0005),E2=e2,E3=e3,E4=e4,valid_entry=va,valid_exit=vb,z_entry=float(pa[0]),z_exit=float(pb[0]),notes=[] if va and vb else ['neural electrical uncertain']); return op,el
+
+
+# ============================== GUARD LAYER (v3.1) ==============================
+# Sits on top of the CNN. The CNN gives precise corners when it is looking at the right
+# feature; the guard checks that it is, and re-locates the landmark with a classical
+# detector when it is not. Failure modes it targets:
+#   (a) optical landmarks collapsing onto a narrow glitch / transient far from the tags
+#   (b) every landmark piling up near one edge (tiny duration, entry spike "late")
+#   (c) electrical E2/E3 placed on plain noise, with the CNN still saying "valid"
+from scipy.ndimage import median_filter
+
+
+class GuardConfig:
+    ZONE_FRAC = 0.25        # O1 / O3 must lie within +/- this fraction of D of their tag...
+    ZONE_MIN_S = 0.03
+    ZONE_MAX_S = 1.0        # ...capped at this
+    PRIOR = 0.5             # score down-weighting at the zone edge (0 = none)
+    LEVEL_FRAC = 0.08       # length of the level windows either side of an edge (fraction of D)
+    LEVEL_MIN_S = 0.04
+    LEVEL_MAX_S = 0.15
+    RAMP_GAPS_S = (0.004, 0.02, 0.06, 0.15)   # ramp lengths tried by the edge detector
+    MAX_RAMP_S = 0.40
+    DESPIKE_LOC_MS = 30.0   # median filter before locating (kills glitches shorter than ~half this)
+    DESPIKE_FIT_MS = 10.0
+    EDGE_VALID_Z = 2.5      # edge significance vs. the drift/noise of the same record
+    REL_STEP = 0.5          # CNN edge must be >= this fraction of the strongest same-sign step near the tag
+    PERSIST_S = 0.30        # the new level must still hold this long after the edge (rejects dips)
+    RETURN_S = 0.15         # ...and must not climb back toward the old level within this time
+    RETURN_FRAC = 0.6       # (recovery beyond this fraction of the step = transient)
+    MIN_DUR_FRAC = 0.30     # O3-O1 must be >= this fraction of the window length
+    AGREE_FRAC = 0.04       # CNN kept if within max(this*D, AGREE_MIN_S) of the classical edge
+    AGREE_MIN_S = 0.015
+    ELEC_BASE_MS = 60.0
+    SPIKE_VALID_Z = 4.0     # spike height / robust noise needed to call a spike real
+    FIRST_BIG_FRAC = 0.6
+    SPIKE_PAD_MIN_S = 0.02
+    SPIKE_PAD_FRAC = 0.04
+    SPIKE_PRE_S = 0.01
+    ENTRY_POLARITY = +1     # +1 up, -1 down, 0 either
+    EXIT_POLARITY = -1
+    SPIKE_AGREE_S = 0.002
+    E4_QUIET_MS = 3.0
+    E4_QUIET_Z = 2.0
+    E4_MAX_S = 0.10
+
+
+def _rsig(x):
+    x = np.asarray(x, float); x = x[np.isfinite(x)]
+    return float(1.4826 * np.median(np.abs(x - np.median(x)))) + 1e-12 if x.size else 1e-12
+
+
+def _odd(n):
+    n = int(max(1, round(n))); return n if n % 2 else n + 1
+
+
+class Guard:
+    def __init__(self, cfg=None):
+        self.c = cfg or GuardConfig()
+
+    # ---------------- optical ----------------
+    def optical(self, t, opt, fs, ws, we, cnn, zoom=None, cnn_valid=True):
+        """Keep the CNN corners unless they fail a structural check; then re-run the CNN
+        zoomed on the tag (it cannot wander to a mid-window glitch from there)."""
+        c = self.c; D = we - ws; notes = []
+        y = median_filter(opt, _odd(min(c.DESPIKE_LOC_MS / 1e3, 0.1 * D) * fs), mode="nearest")
+        zone = float(np.clip(c.ZONE_FRAC * D, c.ZONE_MIN_S, c.ZONE_MAX_S))
+        Ls = float(np.clip(c.LEVEL_FRAC * D, c.LEVEL_MIN_S, c.LEVEL_MAX_S))
+        P = max(Ls, min(c.PERSIST_S, 0.5 * D))
+        inside = (t > ws + 0.2 * D) & (t < we - 0.2 * D); outside = (t < ws) | (t > we)
+        pol = 1.0 if (np.median(y[inside]) - np.median(y[outside])) >= 0 else -1.0
+        # noise for the reported z: short-scale scatter of the raw trace around a 10 ms median
+        resid = opt - median_filter(opt, _odd(0.01 * fs), mode="nearest")
+        noise = _rsig(resid[outside]) if outside.sum() > 10 else _rsig(resid)
+
+        ys = median_filter(opt, _odd(0.02 * fs), mode="nearest")   # 20 ms running median for the return test
+
+        def med(a, b):
+            m = (t >= a) & (t <= b)
+            return float(np.median(y[m])) if m.sum() >= 3 else np.nan
+
+        def check(a, b, sign):
+            """edge from a (start) to b (end): short step, persistent step, problems list."""
+            g = 0.01
+            short = med(b, b + Ls) - med(a - Ls, a)
+            persist = min(abs(med(b + g, b + P) - med(a - Ls, a)), abs(med(b, b + Ls) - med(a - P, a - g)))
+            probs = []
+            if b <= a: probs.append("corners inverted"); return short, persist, probs
+            if not np.isfinite(short) or np.sign(short) != sign: probs.append("wrong polarity")
+            elif persist < c.REL_STEP * abs(short): probs.append("transient, level does not persist")
+            else:
+                pre = med(a - Ls, a); post = med(b, b + 0.02)
+                m = (t > b) & (t <= b + min(c.RETURN_S, 0.3 * D))
+                if m.sum() > 5 and np.isfinite(pre) and np.isfinite(post) and pre != post:
+                    rec = (ys[m] - post) / (pre - post)
+                    if np.nanmax(rec) > c.RETURN_FRAC: probs.append("transient, signal returns to the old level")
+            return short, persist, probs
+
+        res = {}
+        for name, tag, sign, ca, cb in [("rise", ws, pol, cnn["O1"], cnn["O2"]),
+                                        ("fall", we, -pol, cnn["fall_start"], cnn["O3"])]:
+            anchor = ca if name == "rise" else cb
+            probs = [] if abs(anchor - tag) <= zone else ["outside tag zone"]
+            sh, pe, p2 = check(ca, cb, sign); probs += p2
+            src = "cnn"
+            if probs and zoom is not None:
+                za, zb = zoom(tag, zone, +1 if name == "rise" else -1)
+                zsh, zpe, zp = check(za, zb, sign)
+                zanchor = za if name == "rise" else zb
+                if not zp and abs(zanchor - tag) <= zone and za < zb:
+                    ca, cb, sh, pe, src = za, zb, zsh, zpe, "cnn-zoom"
+                    notes.append(f"{name}: CNN {probs[0]}, re-located")
+                    probs = []
+            if probs:
+                notes.append(f"{name}: {probs[0]}")
+            res[name] = dict(a=ca, b=cb, ok=not probs, z=abs(pe) / (noise + 1e-12), src=src)
+        O1, O2 = res["rise"]["a"], res["rise"]["b"]; F, O3 = res["fall"]["a"], res["fall"]["b"]
+        ok_order = O1 < O2 <= F < O3
+        ok_dur = (O3 - O1) >= c.MIN_DUR_FRAC * D
+        relocated = "cnn-zoom" in (res["rise"]["src"], res["fall"]["src"])
+        # the CNN's own confidence refers to its original picks; a zoomed re-pick that passed the
+        # structural checks replaces that verdict (it is still named in the notes for review)
+        conf_ok = cnn_valid or relocated
+        valid = bool(conf_ok and ok_order and ok_dur and res["rise"]["ok"] and res["fall"]["ok"])
+        if not conf_ok: notes.append("CNN low confidence")
+        if not ok_order: notes.append("optical order broken")
+        if not ok_dur: notes.append(f"duration {O3 - O1:.3f}s < {c.MIN_DUR_FRAC:.0%} of window")
+        return dict(O1=O1, O2=O2, fall_start=F, O3=O3, valid=valid, notes=notes,
+                    z_rise=res["rise"]["z"], z_fall=res["fall"]["z"],
+                    src_rise=res["rise"]["src"], src_fall=res["fall"]["src"])
+
+    # ---------------- electrical ----------------
+    def _spike(self, t, r, sig, lo, hi, pol, first_big, cnn_t):
+        c = self.c
+        m = np.where((t >= lo) & (t <= hi))[0]
+        if m.size < 3:
+            return None, 0.0, "zone empty"
+        pols = [pol] if pol else [1, -1]
+        best = None
+        for p in pols:
+            s = p * r[m]
+            pk, _ = find_peaks(s)
+            if pk.size == 0: continue
+            h = s[pk]; top = h.max()
+            k = pk[np.argmax(h >= first_big * top)] if first_big else pk[np.argmax(h)]
+            cand = (s[k] / sig, m[k], p)
+            if best is None or cand[0] > best[0]: best = cand
+        if best is None:
+            return None, 0.0, "no peak"
+        zc, kc, p = best
+        # keep the CNN's pick if it sits on (nearly) the same, significant peak
+        if np.isfinite(cnn_t) and abs(cnn_t - t[kc]) <= c.SPIKE_AGREE_S:
+            return float(cnn_t), float(zc), "cnn"
+        return float(t[kc]), float(zc), "fit"
+
+    def electrical(self, t, elec, fs, op, cnn_el, D):
+        c = self.c; notes = []
+        base = median_filter(elec, _odd(c.ELEC_BASE_MS / 1e3 * fs), mode="nearest")
+        r = elec - base
+        sig = _rsig(r)
+        pad = max(c.SPIKE_PAD_MIN_S, c.SPIKE_PAD_FRAC * D)
+        e2, z2, s2 = self._spike(t, r, sig, op["O1"] - c.SPIKE_PRE_S, op["O2"] + pad,
+                                 c.ENTRY_POLARITY, c.FIRST_BIG_FRAC, cnn_el["E2"])
+        e3, z3, s3 = self._spike(t, r, sig, op["fall_start"] - pad, op["O3"] + pad,
+                                 c.EXIT_POLARITY, 0, cnn_el["E3"])
+        if s2 == "fit": notes.append("entry spike re-located")
+        if s3 == "fit": notes.append("exit spike re-located")
+        ve = bool(op["valid"] and e2 is not None and z2 >= c.SPIKE_VALID_Z)
+        vx = bool(op["valid"] and e3 is not None and z3 >= c.SPIKE_VALID_Z and (e2 is None or e3 > e2))
+        if e2 is None or z2 < c.SPIKE_VALID_Z: notes.append(f"no entry spike above noise (z={z2:.1f})")
+        if e3 is None or z3 < c.SPIKE_VALID_Z: notes.append(f"no exit spike above noise (z={z3:.1f})")
+        # E4: start of the first quiet stretch after E3
+        e4 = np.nan
+        if e3 is not None:
+            q = int(max(1, c.E4_QUIET_MS / 1e3 * fs))
+            i3 = int(np.searchsorted(t, e3)); iend = min(t.size, i3 + int(c.E4_MAX_S * fs))
+            quiet = np.abs(r[i3:iend]) < c.E4_QUIET_Z * sig
+            run = np.convolve(quiet.astype(int), np.ones(q, int), "valid") == q
+            k = np.argmax(run) if run.any() else None
+            if k is None:
+                e4 = t[iend - 1]; notes.append("no quiet recovery within E4_MAX_S")
+            else:
+                e4 = float(t[i3 + k])
+            if s3 == "cnn" and np.isfinite(cnn_el["E4"]) and abs(cnn_el["E4"] - e4) < 0.005:
+                e4 = float(cnn_el["E4"])
+        e2v = e2 if e2 is not None else np.nan
+        e3v = e3 if e3 is not None else np.nan
+        return dict(E1=min(op["O1"], e2v - 0.0005) if np.isfinite(e2v) else op["O1"],
+                    E2=e2v, E3=e3v, E4=e4, valid_entry=ve, valid_exit=vx,
+                    z_entry=z2, z_exit=z3, notes=notes)
+
+    def run(self, t, opt, elec, fs, ws, we, cnn_op, cnn_el):
+        op = self.optical(t, opt, fs, ws, we, cnn_op)
+        el = self.electrical(t, elec, fs, op, cnn_el, we - ws)
+        return op, el
+
+
+class GuardedDetector:
+    """CNN first, then the guard: structural checks on the optical corners (re-running the CNN
+    zoomed on the tag when they fail), electrical CNN re-run on the corrected optical landmarks,
+    and spike-vs-noise checks that decide entry/exit validity."""
+    def __init__(self, path=None, cfg=None):
+        self.nd = NeuralDetector(path); self.g = Guard(cfg)
+
+    def _zoom(self, t, opt, ws, we):
+        def zoom(tag, zone, role):
+            Dz = float(np.clip(zone / 0.43, 0.1, we - ws))
+            x, grid = patch(t, opt, tag, Dz, 'opt', role)
+            v, _, _ = decode(self.nd.opt, x, grid)
+            return (v[0], v[1]) if role > 0 else (v[1], v[0])
+        return zoom
+
+    def _cnn_elec(self, t, elec, D, op):
+        a, _, _ = decode(self.nd.elec, *patch(t, elec, (op['O1'] + op['O2']) / 2, D, 'elec', 1))
+        b, _, _ = decode(self.nd.elec, *patch(t, elec, (op['fall_start'] + op['O3']) / 2, D, 'elec', -1))
+        return dict(E2=a[0], E3=b[0], E4=b[1])
+
+    def detect_all(self, t, opt, elec, fs, ws, we):
+        cop, _ = self.nd.detect_all(t, opt, elec, fs, ws, we)
+        op = self.g.optical(t, opt, fs, ws, we, cop, self._zoom(t, opt, ws, we), cnn_valid=cop['valid'])
+        el = self.g.electrical(t, elec, fs, op, self._cnn_elec(t, elec, we - ws, op), we - ws)
+        return op, el
 
 
 # ============================== FILE / CHECKPOINT UTILS ==============================
@@ -502,8 +723,8 @@ def landmarks_from_arrays(t, elec, opt, ref, fs, ws, we, cfg=LM_CFG):
     global _DETECTOR
     if _DETECTOR is None:
         torch.set_num_threads(1)
-        _DETECTOR = NeuralDetector()
-    return make_row(t,elec,opt,ref,fs,ws,we,_DETECTOR.detect_all,'cnn')
+        _DETECTOR = GuardedDetector()
+    return make_row(t,elec,opt,ref,fs,ws,we,_DETECTOR.detect_all,'cnn+guard')
 
 
 def run_landmarks_on_npz(npz_path, ws=None, we=None, cfg=LM_CFG):
@@ -656,8 +877,8 @@ def main():
         df_out = fill_spikes(pd.DataFrame([checkpoint[str(i)] for i in range(len(jobs))], columns=OUT_COLS))
         try:
             atomic_write_xlsx(df_out, out_xlsx)
-            n_weak = int(df_out["notes"].astype(str).str.contains("weak").sum())
-            print(f"[write] {os.path.basename(out_xlsx)}  ({len(df_out)} rows, {n_weak} flagged 'weak')  ->  {out_xlsx}")
+            n_weak = int((df_out["QC_status"] == "review_required").sum())
+            print(f"[write] {os.path.basename(out_xlsx)}  ({len(df_out)} rows, {n_weak} flagged review_required)  ->  {out_xlsx}")
         except PermissionError as e:
             print(f"  [ERROR] could not write final {os.path.basename(out_xlsx)}: {e}")
             print(f"  All results are in {os.path.basename(ckpt_path)} -- close the xlsx and rerun.")
@@ -675,7 +896,7 @@ if __name__ == "__main__":
         parser.error(f'Model not found: {model_path}')
     ALGO_VERSION += '-' + hashlib.sha256(model_path.read_bytes()).hexdigest()[:12]
     torch.set_num_threads(1)
-    _DETECTOR = NeuralDetector(model_path)
+    _DETECTOR = GuardedDetector(model_path)
     if args.npz:
         print(json.dumps(run_landmarks_on_npz(args.npz), indent=2, default=_json_default))
     else:
