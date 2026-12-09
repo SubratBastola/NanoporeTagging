@@ -306,17 +306,30 @@ def job_nn(params, ctx, job):
     from .abfio import open_abf
 
     NN = vendor.neuralnetwork()
-    NN.set_seed()
+    v3 = hasattr(NN, "NeuralDetector")  # V3 CNN script (optical + electrical heatmap nets)
+    if hasattr(NN, "set_seed"):
+        NN.set_seed()
     torch.set_num_threads(max(1, cfg().TORCH_THREADS))
     src_set = A.get_set(int(params["source_set_id"]))
     exp_id = src_set["experiment_id"]
     with db() as con:
         model = one(con, "SELECT * FROM models WHERE id=?", (int(params["model_id"]),))
         recs = {r["id"]: r for r in rows(con, "SELECT * FROM recordings WHERE experiment_id=?", (exp_id,))}
-    ctx.log(f"Model: {model['name']} ({model['path']}) on device {NN.DEVICE}")
-    ck = torch.load(model["path"], map_location="cpu")
-    net = NN.StrongOpt1D().to(NN.DEVICE).eval()
-    net.load_state_dict(ck["model"])
+    if v3:
+        ctx.log(f"Model: {model['name']} ({model['path']}) with {getattr(NN, 'ALGO_VERSION', 'V3')} on cpu")
+        try:
+            net = NN.NeuralDetector(model["path"])
+        except (KeyError, RuntimeError) as ex:
+            raise ValueError(f"Model '{model['name']}' does not fit this NeuralNetwork.py (it needs a V3 "
+                             f"checkpoint with 'optical' and 'electrical' weights): {ex}") from None
+        NN._DETECTOR = net  # run_landmarks_on_npz uses this instead of loading the default file
+    else:
+        ctx.log(f"Model: {model['name']} ({model['path']}) on device {NN.DEVICE}")
+        ck = torch.load(model["path"], map_location="cpu")
+        if "model" not in ck:
+            raise ValueError(f"Model '{model['name']}' does not fit this NeuralNetwork.py (it is a V3 checkpoint).")
+        net = NN.StrongOpt1D().to(NN.DEVICE).eval()
+        net.load_state_dict(ck["model"])
 
     evs = A.list_events(src_set["id"])
     only = set(int(x) for x in params.get("recording_ids") or [])
@@ -364,7 +377,11 @@ def job_nn(params, ctx, job):
                 row = {"event_id": e["event_no"], "file_name": rec["file_name"], "sensor": e.get("sensor"),
                        "analytes": e.get("analytes"), "solution": e.get("solution"),
                        "window_start": e["window_start"], "window_end": e["window_end"]}
-                npz = NN.npz_path_for(str(tmp), base, e["event_no"])
+                if v3:
+                    npz = NN.npz_path_for(str(tmp), base, e["event_no"], float(e["window_start"]),
+                                          float(e["window_end"]))
+                else:
+                    npz = NN.npz_path_for(str(tmp), base, e["event_no"])
                 try:
                     NN.build_npz_for_row(abf, fs, ranges, base, row, npz)
                 except Exception as ex:
@@ -372,7 +389,7 @@ def job_nn(params, ctx, job):
                     stats["failed"] += 1
                     continue
                 try:
-                    pred = NN.run_inference_on_npz(net, npz)
+                    pred = NN.run_landmarks_on_npz(npz) if v3 else NN.run_inference_on_npz(net, npz)
                 except Exception as ex:
                     out.append(_nn_blank(e, f"infer fail: {ex}"))
                     stats["failed"] += 1

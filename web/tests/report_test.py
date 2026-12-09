@@ -123,10 +123,11 @@ print(migrate(c), [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE
     d = ok(s.post(api + "/colors", json={"k": fk, "cluster": 0, "color": "#00a6a6", "view_k": fk}), "color").json()
     assert d["colors"] == {str(fk): {"0": "#00A6A6"}}, d["colors"]
     assert {"ksel", "pairs", "sankey"} <= set(d["figs"]) and str(fk) in d["figs"]["pies"], sorted(d["figs"])
-    d = ok(s.post(api + "/colors", json={"k": 2, "cluster": 1, "color": "#7f7f7f"}), "color k2").json()
-    assert str(2) in d["figs"]["pies"] and d["colors"]["2"] == {"1": "#7F7F7F"}, d
-    d = ok(s.post(api + "/colors", json={"k": 2, "reset": True}), "reset").json()
-    assert "2" not in d["colors"] and str(fk) in d["colors"], d["colors"]
+    ok_ = 3 if fk == 2 else 2      # some K other than the final one (needs max_k >= 3)
+    d = ok(s.post(api + "/colors", json={"k": ok_, "cluster": 1, "color": "#7f7f7f"}), "color other K").json()
+    assert str(ok_) in d["figs"]["pies"] and d["colors"][str(ok_)] == {"1": "#7F7F7F"}, d
+    d = ok(s.post(api + "/colors", json={"k": ok_, "reset": True}), "reset").json()
+    assert str(ok_) not in d["colors"] and str(fk) in d["colors"], d["colors"]
     rep = s.get(f"{base}/cluster/{rid}/report").text
     boot = json.loads(re.search(r"window\.NANOTAG_REPORT = (\{.*?\});</script>", rep).group(1).replace("<\\/", "</"))
     assert boot["colors"] == {str(fk): {"0": "#00A6A6"}} and boot["figs"].get("sankey"), sorted(boot)
