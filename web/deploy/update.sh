@@ -180,12 +180,6 @@ systemctl restart nanotag-web
 systemctl start nanotag-worker
 if health "$NEWVER" && nanotag-admin check >/dev/null; then
   info "NanoTag $NEWVER is up (answering on port $PORT)."
-  # The bundled NeuralNetwork.py needs the checkpoint shipped next to it (V3 CNN since 0.1.22),
-  # so make it the default model. Custom scripts keep whatever model was the default.
-  if [[ ! -f "$REL/vendor/.custom" && -f "$REL/vendor/best_opt_strict.pt" ]]; then
-    nanotag-admin register-model "$REL/vendor/best_opt_strict.pt" --name best_opt_strict_v3 --default \
-      && info "Default NN model: bundled best_opt_strict.pt" || warn "model registration failed"
-  fi
 else
   warn "Health check failed — rolling back to $(basename "$PREV")"
   journalctl -u nanotag-web -n 40 --no-pager || true

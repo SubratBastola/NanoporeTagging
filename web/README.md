@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.22.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.21.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.22.tar.gz
-cd nanotag-0.1.22
+tar xzf nanotag-0.1.21.tar.gz
+cd nanotag-0.1.21
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 

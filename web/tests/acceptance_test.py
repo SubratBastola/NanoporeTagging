@@ -85,7 +85,7 @@ def main():
                 [(st["id"], st["property"], rstate[st["id"]]) for st in render_dep["state"]])
     print(f"tagger load + render ok ({time.time() - t0:.2f} s)")
 
-    model_id = next((m for m in info["models"] if m["is_default"]), info["models"][0])["id"]  # the default model
+    model_id = info["models"][0]["id"]
     T.ok(s.post(f"{B}/experiments/{exp_id}/nn", data={"source_set_id": sid, "model_id": model_id,
                                                         "out_name": "NN"}), "nn")
     T.wait_jobs(s, exp_id)
