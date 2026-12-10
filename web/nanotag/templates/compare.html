@@ -40,12 +40,45 @@
   .heat td.c{cursor:pointer;min-width:56px;text-align:center}
   .heat td.c:hover{outline:2px solid #111827;outline-offset:-2px}
   .heat td.c.cur{outline:2px solid #111827;outline-offset:-2px}
+  .heat td[data-corr]{outline:2px solid #191919;outline-offset:-3px}
   .heat .sub{display:block;font-size:10.5px;opacity:.85}
   .bar{display:inline-block;height:9px;background:#9ca3af;border-radius:2px;vertical-align:middle}
   #cmp-sankey{width:100%;max-width:900px;height:420px}
   .cmp-note{font-size:12px;color:#6b7280;margin:4px 0}
+  /* Save as PDF: a print-only copy; colors kept */
+  #cmp-print{display:none}
+  .cmp, .cmp *{-webkit-print-color-adjust:exact;print-color-adjust:exact;color-adjust:exact}
+  @media print{
+    @page{size:A4 landscape;margin:10mm}
+    body{background:#fff !important}
+    .shell > aside, .warnbox, .flash{display:none !important}
+    main.content{padding:0 !important}
+    .cmp > *:not(#cmp-print){display:none !important}
+    #cmp-print{display:block;font-size:11px;color:#191919}
+    #cmp-print .cmp-phead{border-bottom:2px solid #191919;padding-bottom:6px;margin-bottom:8px;line-height:1.6}
+    #cmp-print .cmp-phead .t{font-size:17px;font-weight:700}
+    #cmp-print .m{color:#4b5563;font-size:10px}
+    #cmp-print h3{font-size:13px;margin:10px 0 4px}
+    #cmp-print .cmp-psec{margin-bottom:8px}
+    #cmp-print .cmp-pev, #cmp-print .cmp-blocks > div, #cmp-print .cmp-pheat{break-inside:avoid}
+    #cmp-print .cmp-prows, #cmp-print .cmp-pev{break-before:page}
+    #cmp-print tr{break-inside:avoid}
+    #cmp-print table.cmp-t th, #cmp-print table.cmp-t td{padding:2px 6px;font-size:10.5px}
+    #cmp-print .cmp-pimg{width:100%;max-width:1000px;display:block;margin:4px 0}
+    #cmp-print div{max-height:none !important;overflow:visible !important}
+    #cmp-print .cmp-sum{font-size:11px}
+    #cmp-print a{color:#191919;text-decoration:none}
+    #cmp-print a.btn{display:none}
+    #cmp-print .nf{color:#b91c1c}
+    #cmp-print .cmp-pfig{break-inside:avoid}
+    #cmp-print .cmp-pevrow{display:flex;gap:10px;align-items:flex-start}
+    #cmp-print .cmp-pevrow .cmp-pimg{width:64%;flex:0 0 64%}
+    #cmp-print .cmp-pevt{flex:1;min-width:0}
+    #cmp-print .heat td.cur:not([data-corr]){outline:none}
+    #cmp-print .heat td.c:hover{outline:none}
+  }
 </style>
-<div class="cmp">
+<div class="cmp" data-user="{{ current_user.username }}" data-version="{{ version }}">
 <h1 style="margin:4px 0">Compare outputs</h1>
 <div class="cmp-note">Compare annotation sets (landmarks found by different algorithms, by hand, or a set before and after its
   QC edits) or two clustering runs. Nothing is changed here.</div>
@@ -59,6 +92,10 @@
     <div style="align-self:flex-end;display:flex;flex-direction:column;gap:6px">
       <button class="primary" id="c-go" type="button">Compare</button>
       <a class="btn small" id="c-csv" href="#" style="display:none">⬇ CSV</a>
+      <span id="c-pdf-l" style="display:none;white-space:nowrap"><button class="small" id="c-pdf" type="button"
+        title="Statistics, the selected event and the list of events, with their colors (your browser's print dialog: choose Save as PDF)">📄 Save as PDF</button>
+        <select id="c-pdf-n" title="How many events of the list go into the PDF"><option value="50">first 50 events</option>
+          <option value="200">first 200 events</option><option value="all">all events</option><option value="0">no event list</option></select></span>
     </div>
   </div>
   <div class="cmp-note">Events are matched to the reference events of the same ABF file by the overlap of their windows (or of O1–O3
@@ -70,7 +107,9 @@
   <div class="cmp-ctl">
     <label>Run A<br><select id="r-a"></select></label><label>K<br><select id="r-ka"></select></label>
     <label>Run B<br><select id="r-b"></select></label><label>K<br><select id="r-kb"></select></label>
-    <div style="align-self:flex-end"><button class="primary" id="r-go" type="button">Compare</button></div>
+    <div style="align-self:flex-end"><button class="primary" id="r-go" type="button">Compare</button>
+      <button class="small" id="r-pdf" type="button" style="display:none"
+        title="Agreement, cross table, the listed cell, Sankey and medians, with their colors (your browser's print dialog: choose Save as PDF)">📄 Save as PDF</button></div>
   </div>
   <div class="cmp-note">The two runs' events are paired: the same event when both runs clustered the same set, otherwise matched by
     ABF file and window as for annotation sets. The cluster reports are not changed.</div>

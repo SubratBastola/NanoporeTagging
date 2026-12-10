@@ -173,9 +173,23 @@
     h += '<div class="cmp-note">Events with the largest difference first (not found, or a point only one side has, at the top). ' +
       'Click one, or use ↑ ↓. Wheel zooms the plot, drag pans, double-click shows the whole event.</div>';
     $('c-out').innerHTML = h;
-    var t = '<table><tr><th>event</th>' + d.sets.map(function (s, i) { return '<th title="' + esc(s.name) + ': the largest difference over the points both have">' + chip(colorOf(i + 1)) + 'max |Δ|</th>'; }).join('') + '</tr>';
-    d.rows.forEach(function (r, k) {
-      t += '<tr data-k="' + k + '"><td title="' + esc(r.ref.file) + '">' + esc(r.ref.event_no) + ' · ' + esc(shortFile(r.ref.file)) + (r.ref.deleted ? ' (deleted)' : '') + '</td>' +
+    $('c-rows').innerHTML = rowsTable(d.rows.length, false);
+    Array.prototype.forEach.call(document.querySelectorAll('#c-rows tr[data-k]'), function (tr) {
+      tr.onclick = function () { openRow(+tr.dataset.k); };
+    });
+    $('c-pdf-l').style.display = '';
+    setupPlot();
+    var start = 0;
+    if (Q.focus) { var f = d.rows.findIndex(function (r) { return String(r.ref.id) === String(Q.focus); }); if (f >= 0) start = f; Q.focus = null; }
+    if (d.rows.length) openRow(start);
+  }
+  function rowsTable(limit, full) {     // full: the whole file name (PDF)
+    var d = RES;
+    var t = '<table' + (full ? ' class="cmp-t"' : '') + '><tr><th>event</th>' + d.sets.map(function (s, i) {
+      return '<th title="' + esc(s.name) + ': the largest difference over the points both have">' + chip(colorOf(i + 1)) +
+        (full ? esc(s.name) + ': ' : '') + 'max |Δ|</th>'; }).join('') + '</tr>';
+    d.rows.slice(0, limit).forEach(function (r, k) {
+      t += '<tr data-k="' + k + '"><td title="' + esc(r.ref.file) + '">' + esc(r.ref.event_no) + ' · ' + esc(full ? r.ref.file : shortFile(r.ref.file)) + (r.ref.deleted ? ' (deleted)' : '') + '</td>' +
         r.cells.map(function (c) {
           if (!c) return '<td class="nf">not found</td>';
           var miss = c.only_one && c.only_one.length ? '<span class="nf" title="points only one of the two has: ' + c.only_one.join(', ') + '">' +
@@ -184,14 +198,7 @@
             (c.max_ms == null ? miss : ms(c.max_ms) + (miss ? ' · ' + miss : '')) + '</td>';
         }).join('') + '</tr>';
     });
-    $('c-rows').innerHTML = t + '</table>';
-    Array.prototype.forEach.call(document.querySelectorAll('#c-rows tr[data-k]'), function (tr) {
-      tr.onclick = function () { openRow(+tr.dataset.k); };
-    });
-    setupPlot();
-    var start = 0;
-    if (Q.focus) { var f = d.rows.findIndex(function (r) { return String(r.ref.id) === String(Q.focus); }); if (f >= 0) start = f; Q.focus = null; }
-    if (d.rows.length) openRow(start);
+    return t + '</table>';
   }
   function shortFile(f) { f = String(f || ''); var m = f.match(/^\d{4}_\d\d_\d\d_(\d{4})/); return m ? m[1] + f.slice(m[0].length, m[0].length + 14) : f.slice(0, 22); }
   function openRow(k) {
@@ -237,6 +244,8 @@
   var drag = null;
   function setupPlot() {
     var cv = $('c-cv');
+    if (!cv || cv.dataset.ready) return;
+    cv.dataset.ready = '1';
     cv.addEventListener('wheel', function (ev) {
       if (!EV || !EV.tr) return;
       ev.preventDefault();
@@ -267,8 +276,9 @@
     }, function () {});
   }
   function pos(ev) { var b = $('c-cv').getBoundingClientRect(); return [ev.clientX - b.left, ev.clientY - b.top]; }
-  function geo() {
-    var cv = $('c-cv'), W = cv.clientWidth, H = cv.clientHeight, tr = EV && EV.tr;
+  function geo(W, H) {
+    var cv = $('c-cv'), tr = EV && EV.tr;
+    if (W == null) { W = cv.clientWidth; H = cv.clientHeight; }
     var chs = tr ? tr.channels : [], L = 64, Rm = 12, T = 8, Bm = 24, gap = 8, n = Math.max(chs.length, 1);
     var hh = (H - T - Bm - gap * (n - 1)) / n, t0 = tr ? tr.t0 : 0, t1 = tr ? tr.t1 : 1;
     return {W: W, H: H, L: L, R: W - Rm, T: T, hh: hh, gap: gap, n: n, chs: chs, t0: t0, t1: t1,
@@ -276,10 +286,10 @@
             T2: function (x) { return t0 + (x - L) / (W - Rm - L) * (t1 - t0); },
             top: function (k) { return T + k * (hh + gap); }};
   }
-  function drawEvent() {
-    var cv = $('c-cv'), r = window.devicePixelRatio || 1;
+  function drawEvent(target, W, H, scale) {
+    var cv = target || $('c-cv'), r = scale || window.devicePixelRatio || 1;
     if (!cv || !EV) return;
-    var G = geo();
+    var G = target ? geo(W, H) : geo();
     cv.width = G.W * r; cv.height = G.H * r;
     var ctx = cv.getContext('2d'); ctx.setTransform(r, 0, 0, r, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, G.W, G.H);
@@ -390,7 +400,7 @@
         var sh = tot ? v / tot : 0, lvl = v ? Math.min(SEQ.length - 1, 1 + Math.floor(sh * (SEQ.length - 1.01))) : 0;
         var dark = lvl >= 4;
         h += '<td class="c" data-ca="' + i + '" data-cb="' + j + '" title="' + esc(cname('a', i) + ' → ' + cname('b', j)) + ': ' + v + ' events (' + Math.round(100 * sh) + ' % of the row)" ' +
-          'style="background:' + SEQ[lvl] + ';color:' + (dark ? '#fff' : '#191919') + (corr[i + ':' + j] ? ';box-shadow:inset 0 0 0 2px #191919' : '') + '">' +
+          'style="background:' + SEQ[lvl] + ';color:' + (dark ? '#fff' : '#191919') + (corr[i + ':' + j] ? '" data-corr="1' : '') + '">' +
           v + '<span class="sub">' + (v ? Math.round(100 * sh) + ' %' : '') + '</span></td>';
       });
       h += '<td class="c" data-ca="' + i + '" data-cb="" title="events of this A cluster that B did not cluster">' + d.only_a[i] + '</td><td>' + (tot + d.only_a[i]) + '</td></tr>';
@@ -409,6 +419,7 @@
       };
     });
     if (U.plotly) sankey();
+    $('r-pdf').style.display = '';
     // the K lists: the values each run kept
     [['r-ka', a], ['r-kb', b]].forEach(function (x) {
       var sel = $(x[0]), side = x[1];
@@ -469,9 +480,115 @@
     }, function (e) { $('r-cell').innerHTML = '<p style="color:#b91c1c">' + esc(e.message) + '</p>'; });
   }
 
+  // ---------------------------------------------------------------- Save as PDF (the browser's print to PDF)
+  // A print-only copy of what is on screen: the selections, the statistics and tables with their colors, the
+  // selected event drawn at print resolution and the Sankey as a picture. Colors are kept in print
+  // (print-color-adjust: exact in compare.html).
+  var CM = document.querySelector('.cmp');
+  function stamp() {
+    var d = new Date(), pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function imgOf(src, cls) {
+    return new Promise(function (ok) {
+      var im = new Image(); im.className = cls || ''; im.onload = function () { ok(im); }; im.onerror = function () { ok(null); }; im.src = src;
+    });
+  }
+  function eventPicture() {
+    if (!EV || !EV.tr) return Promise.resolve(null);
+    var W = 1000, H = 130 * EV.tr.channels.length + 40, cv = document.createElement('canvas');
+    cv.width = W * 2; cv.height = H * 2;
+    drawEvent(cv, W, H, 2);
+    return imgOf(cv.toDataURL('image/png'), 'cmp-pimg');
+  }
+  function sankeyPicture() {
+    var gd = $('cmp-sankey');
+    if (!gd || !window.Plotly || !gd.data) return Promise.resolve(null);
+    return window.Plotly.toImage(gd, {format: 'png', width: 1000, height: 440, scale: 2})
+      .then(function (u) { return imgOf(u, 'cmp-pimg'); }, function () { return null; });
+  }
+  function printBox() {
+    var box = $('cmp-print');
+    if (!box) { box = document.createElement('div'); box.id = 'cmp-print'; CM.appendChild(box); }
+    box.innerHTML = '';
+    return box;
+  }
+  function head(box, title, lines) {
+    var h = document.createElement('div');
+    h.className = 'cmp-phead';
+    h.innerHTML = '<div class="t">' + esc(title) + '</div>' + lines.map(function (l) { return '<div>' + l + '</div>'; }).join('') +
+      '<div class="m">' + esc(stamp()) + ' · ' + esc(CM.dataset.user || '') + ' · NanoTag ' + esc(CM.dataset.version || '') + '</div>';
+    box.appendChild(h);
+  }
+  function section(box, title, html, cls) {
+    var s = document.createElement('div');
+    s.className = 'cmp-psec' + (cls ? ' ' + cls : '');
+    s.innerHTML = (title ? '<h3>' + esc(title) + '</h3>' : '') + (html || '');
+    box.appendChild(s);
+    return s;
+  }
+  function printNow(title) {
+    var old = document.title;
+    document.title = title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120);
+    var back = function () { document.title = old; window.removeEventListener('afterprint', back); };
+    window.addEventListener('afterprint', back);
+    window.print();
+    setTimeout(back, 1500);      // browsers that don't send afterprint
+  }
+  function pdfSets() {
+    if (!RES) return Promise.resolve();
+    var d = RES, box = printBox(), lim = $('c-pdf-n').value, n = lim === 'all' ? d.rows.length : +lim;
+    head(box, 'Compare outputs · annotation sets', [
+      chip(REFC) + '<b>Reference:</b> ' + esc(d.ref.name) + ' (' + d.ref.n + ' events' + (CELL ? ', the events of one clustering cell' : '') + ')',
+      '<b>Compared:</b> ' + d.sets.map(function (s, i) { return chip(colorOf(i + 1)) + esc(s.name); }).join(' · '),
+      '<span class="m">Matched by ABF file and window overlap (IoU ≥ ' + d.min_iou + '); differences are the set minus the reference; ' +
+        '“moved” = more than ' + d.changed_ms + ' ms.</span>']);
+    var sum = document.querySelector('#c-out .cmp-sum'), blocks = document.querySelector('#c-out .cmp-blocks');
+    if (sum) section(box, 'Summary', sum.outerHTML);
+    if (blocks) section(box, 'Differences per point and feature', blocks.outerHTML);
+    return eventPicture().then(function (im) {
+      if (CUR >= 0 && EV) {
+        var r = d.rows[CUR], s = section(box, 'Event ' + r.ref.event_no + ' · ' + r.ref.file, '', 'cmp-pev');
+        var leg = document.createElement('div');
+        leg.className = 'cmp-sum';
+        leg.innerHTML = [d.ref.name].concat(d.sets.map(function (x) { return x.name; })).map(function (nm, i) {
+          return '<span class="s">' + chip(colorOf(i)) + esc(nm) + (i ? ' (dashed)' : ' (solid)') + '</span>'; }).join('');
+        s.appendChild(leg);
+        var row = document.createElement('div');
+        row.className = 'cmp-pevrow';
+        if (im) row.appendChild(im);
+        row.insertAdjacentHTML('beforeend', '<div class="cmp-pevt">' + $('c-times').innerHTML + '</div>');
+        s.appendChild(row);
+      }
+      if (n > 0) section(box, 'Events, largest difference first' + (n < d.rows.length ? ' (first ' + n + ' of ' + d.rows.length + ')' : ' (' + d.rows.length + ')'),
+                         rowsTable(n, true), 'cmp-prows');
+      printNow('Compare ' + d.ref.name + ' vs ' + d.sets.map(function (x) { return x.name; }).join(', '));
+    });
+  }
+  function pdfRuns() {
+    if (!RR) return Promise.resolve();
+    var d = RR, box = printBox();
+    head(box, 'Compare outputs · clustering runs', [
+      '<b>Run A:</b> ' + esc(d.a.name) + ' at K = ' + d.a.k + ' (' + d.a.n + ' events)',
+      '<b>Run B:</b> ' + esc(d.b.name) + ' at K = ' + d.b.k + ' (' + d.b.n + ' events)']);
+    var out = $('r-out'), sum = out.querySelector('.cmp-sum'), heat = out.querySelector('table.heat'), cellBox = $('r-cell');
+    if (sum) section(box, 'Agreement', sum.outerHTML);
+    if (heat) section(box, 'Events per cluster pair (rows A, columns B)', '<div class="m">Shade: share of the row’s paired events. ' +
+      'Outlined: the corresponding pairs.</div>' + heat.outerHTML, 'cmp-pheat');
+    if (cellBox && cellBox.textContent.trim()) section(box, '', cellBox.innerHTML, 'cmp-pcell');
+    return sankeyPicture().then(function (im) {
+      if (im) { var s = section(box, 'How the paired events move from A’s clusters to B’s', '', 'cmp-pfig'); s.appendChild(im); }
+      var med = out.querySelectorAll('.cmp-blocks');
+      if (med.length) section(box, 'Cluster medians', med[med.length - 1].outerHTML);
+      printNow('Compare ' + d.a.name + ' K' + d.a.k + ' vs ' + d.b.name + ' K' + d.b.k);
+    });
+  }
+  $('c-pdf').onclick = function () { pdfSets(); };
+  $('r-pdf').onclick = function () { pdfRuns(); };
+
   // for tests: the current results
   window.__nanotagCMP = {sets: function () { return RES; }, runs: function () { return RR; }, row: function () { return CUR; },
-                         event: function () { return EV && EV.events; }};
+                         event: function () { return EV && EV.events; }, pdfSets: pdfSets, pdfRuns: pdfRuns};
   tab(MODE);
   if (MODE === 'sets' && Q.ref && Q.sets) runSets();
   if (MODE === 'runs' && Q.a && Q.b) runRuns();

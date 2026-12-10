@@ -11,6 +11,9 @@ On a throw-away server with synthetic recordings, NN1 and NN2 sets, a hand-made 
      events, and the annotation comparison limited to one cell.
   3. In a browser: both modes draw, the event plot is drawn, arrow keys step, a cell lists its events, the
      Sankey is drawn, no errors and no missing files.
+  4. Save as PDF (0.1.27): the print copy holds the selections, the tables (with their colors in print: heat
+     map, chips, histograms, "not found"), the selected event and the Sankey as pictures; only it is printed;
+     a real PDF is made from it (kept with --keep-pdf DIR).
 """
 import argparse
 import io
@@ -169,7 +172,76 @@ def check_runs(srv, s, exp, nn1, nn2):
     return a, b, cell
 
 
-def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium):
+PRINT_STYLE = """([sel, prop]) => { const e = document.querySelector(sel); return e ? getComputedStyle(e)[prop] : null; }"""
+
+
+def check_pdf(pg, srv, nn1, nn2, a, b, keep):
+    """Save as PDF in both modes: the print copy, its colors in print media, and a real PDF from it."""
+    import subprocess
+    pg.evaluate("window.__printed = 0; window.print = () => { window.__printed++; }; 0")
+    out = []
+    # ---- annotation sets
+    pg.goto(f"{srv.base}/compare?mode=sets&ref={nn1}:before&sets={nn1},{nn2}", referer=srv.base + "/experiments")
+    pg.wait_for_function("window.__nanotagCMP.event() && window.__nanotagCMP.event()[0]", timeout=60000)
+    pg.evaluate("window.__printed = 0; window.print = () => { window.__printed++; }; 0")
+    assert pg.locator("#c-pdf").is_visible()
+    pg.select_option("#c-pdf-n", "all")
+    pg.click("#c-pdf")
+    pg.wait_for_function("window.__printed >= 1", timeout=20000)
+    time.sleep(1.0)
+    assert pg.evaluate("window.__printed") == 1, ("printed once", pg.evaluate("window.__printed"))
+    box = pg.locator("#cmp-print")
+    txt = box.inner_text()
+    n = pg.evaluate("window.__nanotagCMP.sets().rows.length")
+    assert "Reference:" in txt and "(before QC edits)" in txt and "Differences per point and feature" in txt
+    assert f"Events, largest difference first ({n})" in txt and box.locator(".cmp-prows tr[data-k]").count() == n
+    assert box.locator("img.cmp-pimg").count() == 1 and pg.evaluate("document.querySelector('#cmp-print img.cmp-pimg').naturalWidth") == 2000
+    assert box.locator("svg rect").count() > 20, "the histograms are in it"
+    pg.emulate_media(media="print")
+    assert pg.evaluate(PRINT_STYLE, ["#cmp-print", "display"]) == "block"
+    assert pg.evaluate(PRINT_STYLE, ["#p-sets", "display"]) == "none" and pg.evaluate(PRINT_STYLE, ["aside.side", "display"]) == "none"
+    assert pg.evaluate(PRINT_STYLE, ["#cmp-print .chip", "printColorAdjust"]) == "exact"
+    assert pg.evaluate(PRINT_STYLE, ["#cmp-print .nf", "color"]) == "rgb(185, 28, 28)"
+    chip = pg.evaluate(PRINT_STYLE, ["#cmp-print .cmp-phead .chip", "backgroundColor"])
+    assert chip == "rgb(25, 25, 25)", chip
+    pdf1 = Path(keep or "/tmp") / "compare_sets.pdf"
+    pg.pdf(path=str(pdf1), landscape=True, print_background=False, prefer_css_page_size=True)
+    out.append(pdf1)
+    pg.emulate_media(media="screen")
+    # ---- clustering runs
+    pg.goto(f"{srv.base}/compare?mode=runs&a={a['id']}&b={b['id']}", referer=srv.base + "/experiments")
+    pg.wait_for_selector("#cmp-sankey .main-svg", timeout=60000)
+    pg.evaluate("window.__printed = 0; window.print = () => { window.__printed++; }; 0")
+    pg.locator(".heat td.c").first.click()
+    pg.wait_for_function("/events/.test(document.getElementById('r-cell').textContent)", timeout=20000)
+    pg.click("#r-pdf")
+    pg.wait_for_function("window.__printed >= 1", timeout=20000)
+    time.sleep(1.0)
+    assert pg.evaluate("window.__printed") == 1, ("printed once", pg.evaluate("window.__printed"))
+    txt = box.inner_text()
+    assert "Run A:" in txt and "Events per cluster pair" in txt and "Cluster medians" in txt and "Adjusted Rand index" in txt
+    assert pg.evaluate("document.querySelector('#cmp-print img.cmp-pimg').naturalWidth") == 2000, "the Sankey picture"
+    pg.emulate_media(media="print")
+    shaded = pg.evaluate("""Array.from(document.querySelectorAll('#cmp-print table.heat td.c')).map(td => getComputedStyle(td).backgroundColor)""")
+    assert len(set(shaded)) >= 2 and any(c != "rgb(255, 255, 255)" for c in shaded), shaded
+    assert pg.evaluate(PRINT_STYLE, ["#cmp-print table.heat td.c", "printColorAdjust"]) == "exact"
+    assert pg.evaluate(PRINT_STYLE, ["#cmp-print table.heat td[data-corr]", "outlineStyle"]) == "solid", "corresponding pairs outlined"
+    pdf2 = Path(keep or "/tmp") / "compare_runs.pdf"
+    pg.pdf(path=str(pdf2), landscape=True, print_background=False, prefer_css_page_size=True)
+    out.append(pdf2)
+    pg.emulate_media(media="screen")
+    # the PDFs carry the colors even with "background graphics" off (print_background=False)
+    for f in out:
+        info = subprocess.run(["pdfinfo", str(f)], capture_output=True, text=True).stdout
+        pages = int(re.search(r"Pages:\s+(\d+)", info).group(1))
+        w, h = map(float, re.search(r"Page size:\s+([\d.]+) x ([\d.]+)", info).groups())
+        assert pages >= 1 and w > h, info
+        png = f.with_suffix("")
+        subprocess.run(["pdftoppm", "-r", "60", "-png", "-f", "1", "-l", "1", str(f), str(png)], check=True)
+    return out
+
+
+def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium, keep=None):
     from playwright.sync_api import sync_playwright
     errors, missing = [], []
     with sync_playwright() as p:
@@ -214,16 +286,25 @@ def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium):
         if link.count():
             href = link.get_attribute("href")
             assert "mode=sets" in href and "cell=" in href, href
+        try:
+            pdfs = check_pdf(pg, srv, nn1, nn2, a, b, keep)
+        except Exception:
+            print("browser errors:", errors)
+            print("pdfSets:", pg.evaluate("window.__nanotagCMP.pdfSets().then(() => 'ok ' + window.__printed, e => String(e && e.stack || e))"))
+            raise
         assert not errors, "browser errors:\n" + "\n".join(errors)
         assert not missing, f"failed requests: {missing}"
         br.close()
     print("  [browser] sidebar link, What changed in QC (deleted event first, plot drawn, ↓ steps), opening from an address, "
           "runs: cross table, a cell's events with a link to their landmarks, Sankey; no errors, no failed requests")
+    print("  [browser] Save as PDF, both modes: print copy with tables, event and Sankey pictures; only it prints; heat-map "
+          "shades, chips and red text keep their colors in print; landscape PDFs made: " + ", ".join(p.name for p in pdfs))
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chromium", default=None)
+    ap.add_argument("--keep-pdf", default=None, help="folder to keep the two PDFs and their first pages as PNG")
     args = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="nanotag_cmp_"))
     srv = R.Server("cmp", PORT).start()
@@ -233,7 +314,7 @@ def main():
         nn1, nn2, hand, hexp = setup(srv, s, tmp, exp, sid)
         check_sets(srv, s, exp, sid, nn1, nn2, hand, hexp)
         a, b, cell = check_runs(srv, s, exp, nn1, nn2)
-        check_browser(srv, exp, nn1, nn2, a, b, cell, args.chromium)
+        check_browser(srv, exp, nn1, nn2, a, b, cell, args.chromium, args.keep_pdf)
         print("\nCOMPARE TEST PASSED")
     finally:
         srv.stop()

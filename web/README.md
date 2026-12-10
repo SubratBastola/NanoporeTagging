@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.26.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.27.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.26.tar.gz
-cd nanotag-0.1.26
+tar xzf nanotag-0.1.27.tar.gz
+cd nanotag-0.1.27
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -499,6 +499,10 @@ QC edits with the set now: what the contractor moved, by how much, and what he d
 - **⬇ CSV**: one row per reference event, with each set's time per landmark and its difference from
   the reference.
 - The address keeps the choice, so a comparison can be bookmarked or sent to a colleague.
+- **📄 Save as PDF** (next to ⬇ CSV, once there are results) opens the browser's print dialog on a
+  print layout (A4 landscape): the selections, the summary, the tables per point and feature with
+  their histograms, the selected event (plot and table side by side) and the list of events (pick
+  first 50, first 200, all or none beside the button). Choose **Save as PDF** as the printer.
 
 **Clustering runs.** Pick run A and run B and a K for each (the recommended K first; any K the run
 kept). Their events are paired: the same event when both clustered the same set, otherwise matched by
@@ -515,6 +519,12 @@ file and window as above (an NN1 run against an NN2 run on the same windows work
 - **A Sankey diagram** of the paired events from A's clusters to B's, in the reports' cluster colors
   and names.
 - **Cluster medians** of both runs side by side (the values of Cluster median properties).
+- **📄 Save as PDF** (next to Compare) prints the agreement, the cross table, the cell you listed, the
+  Sankey diagram and the medians.
+
+Both PDFs keep every color of the tables (cross-table shades, cluster and set color chips, red "not
+found" text, histograms) even when the print dialog's "Background graphics" box is unticked. The PDF
+file name is taken from what is compared.
 
 The cluster reports themselves are not changed.
 
