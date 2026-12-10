@@ -423,7 +423,8 @@ A run started by mistake can be stopped: **⏹ Stop** on its row (Clustering res
 Outputs:
 
 - the interactive **HTML report**, with the **experiment's name** in large type under its title and
-  the sample name under it (both also in the PDF and in Download HTML).
+  the sample name under it (both also in the PDF and in Download HTML). Everything below is shared:
+  everyone who opens the report from NanoTag sees the same names and colors.
   - **Data source**, the first section of the Report tab: the annotation set(s) the run clustered,
     with what made each (algorithm and checkpoint, imported, QC corrections of …, clone of …) and its
     number of events in the run; the conditions clustered when the run was limited to some; and the
@@ -431,8 +432,7 @@ Outputs:
     numbers come from the run's own labels, so they add up to the report's events. Its **Show** box
     (ticked by default, remembered by the browser) hides the section; unticked, it is also left out of
     Save as PDF and Download HTML, for reports going to customers (set names made by the neural
-    network include who ran it). The experiment's name stays in both. The run's ZIP keeps the section. Everything below is shared: everyone who opens the report from
-  NanoTag sees the same names and colors.
+    network include who ran it). The experiment's name stays in both. The run's ZIP keeps the section.
   - **Names.** In the K Breakdown table (and in the Explore other K table), the small ✎ next to a
     cluster gives it a friendly name, shown in parentheses — `C0 (Full)`, `C1 (Partial 1)` (Enter
     saves, Esc cancels, an empty name removes it). **✎²** sets a second line, shown under it. A name can
