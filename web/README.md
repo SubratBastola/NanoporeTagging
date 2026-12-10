@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.30.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.31.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.30.tar.gz
-cd nanotag-0.1.30
+tar xzf nanotag-0.1.31.tar.gz
+cd nanotag-0.1.31
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -380,6 +380,30 @@ events.
     each side, so Previous and Next are instant.
   - **Revert** puts the event back as it was when you opened it, even after a save. A saved revert is
     a new edit in the history.
+  - **Fix optical** (<kbd>O</kbd>), **Fix electrical** (<kbd>E</kbd>) and **Fix all** (<kbd>F</kbd>) guess
+    where the points go and move them there, as if you had dragged them: Save keeps them, Revert undoes
+    them, nothing is saved until then. The message under the plot says which points moved and how big
+    the spikes are. The guesses are made on the signal the editor shows, by fixed rules (`nanotag/fixer.py`;
+    no neural network):
+    - *Optical.* In the event's window plus a margin (0.3 s or a quarter of the window on each side, since a
+      trap often ends after its window), the largest rise followed by a fall: three flat levels (before,
+      trap, after) fitted to the smoothed signal, the trap above both. **O1** is where the rise leaves the
+      level before, **O2** where it reaches the plateau, **O3** where the fall has settled at the level
+      after. R1–R3 follow, as always.
+    - *Electrical.* **E2** is the point within ±100 ms of O1 farthest from the median level before it,
+      up or down: the entry spike, or the largest excursion there when there is none. **E3** is the same
+      within ±100 ms of where the optical fall starts, measured from the median level after it. **E1**
+      and **E4** go next to their spike, where the signal is at that median (of 300 ms before E2 / after
+      E3), so entry spike = E2 − E1 and exit spike = E3 − E4 measure the spike from the median level.
+      The message gives each spike in units of how much that median level wiggles: a range with no spike
+      gives around 2–4, below 5 it is called weak.
+    - Fix electrical uses O1 and O3 as they are now (the start of the fall is found between O2 and O3), so
+      fix the optical points first; Fix all does both in that order.
+    - Checked on synthetic traps made to look like real ones (stepped rises, drifting plateaus, slow
+      falls, a hump before some traps, an electrical level step during the trap, spikes of either sign up
+      to 80 ms from the optical edges, some events without a spike), seen through the display's 100 Hz
+      filter: median error 2–3 ms for O1 and O2, 16 ms for O3 (the end of a slow fall sinks into the
+      noise), under 1 ms for E2 and E3 where there is a spike. Not yet tuned on real recordings.
   - **Suppress** leaves the event out of clustering. It stays in the set, the Tagger and the exports,
     and **Un-suppress** puts it back. Moving any of its points also un-suppresses it, here or in the
     Tagger.
@@ -390,7 +414,7 @@ events.
   - Every button has a key: <kbd>1</kbd>–<kbd>7</kbd> pick O1…E4, <kbd>8</kbd>/<kbd>9</kbd> the
     window edges, <kbd>,</kbd>/<kbd>.</kbd> move the picked point (<kbd>Shift</kbd> ×10),
     <kbd>Enter</kbd> save, <kbd>→</kbd> or <kbd>N</kbd> next, <kbd>←</kbd> or <kbd>P</kbd> previous,
-    <kbd>Z</kbd> revert,
+    <kbd>Z</kbd> revert, <kbd>O</kbd> / <kbd>E</kbd> / <kbd>F</kbd> fix optical / electrical / all,
     <kbd>S</kbd> suppress, <kbd>M</kbd> mark, <kbd>Del</kbd> delete, <kbd>T</kbd> Tagger,
     <kbd>Esc</kbd> close.
 - Saving goes through the same server code as the Tagger: the values under moved points are read from

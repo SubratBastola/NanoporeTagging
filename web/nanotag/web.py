@@ -1506,6 +1506,19 @@ def _register_routes(app):
         e, s = _qc_event(event_id)
         return jsonify(QC.preview(e, _qc_body().get("times") or {}, s["formula"]))
 
+    @app.post("/api/qc/events/<int:event_id>/fix")
+    def api_qc_fix(event_id):
+        """Fix optical / electrical / all (fixer.py): where the points would go. Nothing is saved; the editor
+        moves them as if dragged."""
+        from . import fixer
+        e, s = _qc_event(event_id)
+        d = _qc_body()
+        try:
+            r = fixer.fix(e, str(d.get("part") or "all"), d.get("times") or {})
+        except fixer.FixError as ex:
+            return jsonify({"error": f"Fix could not guess the points: {ex}."}), 422
+        return jsonify(r)
+
     @app.post("/api/qc/events/<int:event_id>/save")
     def api_qc_save(event_id):
         clicked = A.get_event(event_id)

@@ -420,6 +420,7 @@
       '<div class="qc-keys"><b>Mouse:</b> drag a point (O1–O3, E1–E4) or a window edge; drag elsewhere to pan; wheel to zoom; ' +
       'double-click to see the whole event again.<br><b>Keys:</b> <kbd>1</kbd>–<kbd>7</kbd> pick O1…E4, <kbd>8</kbd>/<kbd>9</kbd> window start/end, ' +
       '<kbd>,</kbd><kbd>.</kbd> move it (<kbd>Shift</kbd> ×10), <kbd>Enter</kbd> save, <kbd>→</kbd> or <kbd>N</kbd> next, <kbd>←</kbd> or <kbd>P</kbd> previous, <kbd>Z</kbd> revert, ' +
+      '<kbd>O</kbd> fix optical, <kbd>E</kbd> fix electrical, <kbd>F</kbd> fix all, ' +
       '<kbd>S</kbd> suppress / un-suppress, <kbd>M</kbd> mark, <kbd>Del</kbd> delete (twice), <kbd>T</kbd> open in Tagger, <kbd>Esc</kbd> close.</div>' +
       '</div></div>' +
       '<div class="qc-msg" id="qe-msg"></div>' +
@@ -427,6 +428,9 @@
       '<button id="qe-prev" title="Previous event (← or P); saves first">◀ Previous</button>' +
       '<button id="qe-save" title="Save the moved points (Enter)">Save</button>' +
       '<button id="qe-revert" title="Back to how this event was when you opened it (Z)">Revert</button>' +
+      '<span class="qc-fix"><button id="qe-fix-opt" title="Guess O1, O2, O3 from the optical signal (O). Moves the points; Save keeps them, Revert undoes">Fix optical</button>' +
+      '<button id="qe-fix-elec" title="Guess E1–E4 around O1 and the start of the optical fall (E). Moves the points; Save keeps them, Revert undoes">Fix electrical</button>' +
+      '<button id="qe-fix-all" title="Fix optical, then Fix electrical (F). Moves the points; Save keeps them, Revert undoes">Fix all</button></span>' +
       '<button id="qe-next" title="Next event (→ or N); saves first">Next ▶</button>' +
       '<label class="small" title="Previous and Next save your changes first"><input type="checkbox" id="qe-autosave" checked> save on Previous / Next</label>' +
       '<span class="sp"></span>' +
@@ -439,6 +443,9 @@
     $('qe-next').onclick = function () { step(1); };
     $('qe-save').onclick = function () { save(); };
     $('qe-revert').onclick = function () { revert(); };
+    $('qe-fix-opt').onclick = function () { fix('optical'); };
+    $('qe-fix-elec').onclick = function () { fix('electrical'); };
+    $('qe-fix-all').onclick = function () { fix('all'); };
     $('qe-sup').onclick = function () { toggleSup(); };
     $('qe-mark').onclick = function () { toggleMark(); };
     $('qe-del').onclick = function () { del(); };
@@ -521,7 +528,8 @@
   }
   function buttons() {
     var ro = !CAN || !ED || !ED.e;
-    ['qe-save', 'qe-revert', 'qe-sup', 'qe-mark', 'qe-del'].forEach(function (id) { $(id).disabled = ro; });
+    ['qe-save', 'qe-revert', 'qe-sup', 'qe-mark', 'qe-del', 'qe-fix-opt', 'qe-fix-elec', 'qe-fix-all'].forEach(function (id) { $(id).disabled = ro; });
+    if (ED && ED.e && !ED.tr) ['qe-fix-opt', 'qe-fix-elec', 'qe-fix-all'].forEach(function (id) { $(id).disabled = true; });
     if (!ED || !ED.e) return;
     var confirm = !ED.dirty && !!ED.e.review_required;     // nothing moved: Save confirms NN2's guesses
     $('qe-save').classList.toggle('dirty', !!ED.dirty || confirm);
@@ -819,6 +827,38 @@
       loadEvent(j);
     });
   }
+  // Fix (fixer.py, 0.1.31): the server guesses where the points go; they move as if dragged
+  var FIXNAME = {optical: 'Fix optical', electrical: 'Fix electrical', all: 'Fix all'};
+  function fix(part) {
+    if (!ED || !ED.e || !CAN || !ED.tr || ED.fixing) return;
+    var id = ED.e.id;
+    ED.fixing = true;
+    msg(FIXNAME[part] + '…');
+    api(U.event + id + '/fix', {part: part, times: ED.times}).then(function (d) {
+      if (!ED || ED.e.id !== id) return;
+      ED.fixing = false;
+      var moved = [];
+      KEYF.forEach(function (f) {
+        var t = d.times[f];
+        if (t == null) return;
+        if (ED.times[f] == null || Math.abs(ED.times[f] - t) > 5e-5) moved.push(LAB[f]);
+        ED.times[f] = t;
+      });
+      if (moved.length) { ED.dirty = true; ED.armed = false; }
+      // keep every point in view
+      var ts = KEYF.map(function (f) { return ED.times[f]; }).filter(function (v) { return v != null; });
+      var lo = Math.min.apply(null, ts), hi = Math.max.apply(null, ts);
+      if (ED.tr && (lo < ED.tr.t0 || hi > ED.tr.t1)) {
+        var pad = 0.15 * (hi - lo || 0.1);
+        ED.range = [Math.min(lo - pad, ED.tr.t0), Math.max(hi + pad, ED.tr.t1)];
+        ED.tr.t0 = ED.range[0]; ED.tr.t1 = ED.range[1];
+        fetchRange();
+      }
+      draw(); buttons(); previewSoon();
+      msg(FIXNAME[part] + ': ' + (moved.length ? 'moved ' + moved.join(', ') : 'the points were already there') +
+          (d.text ? ' · ' + d.text : '') + (moved.length ? '. Save keeps them, Revert undoes.' : '.'));
+    }, function (e) { if (ED) ED.fixing = false; msg(e.message, true); });
+  }
   function revert() {
     if (!ED || !ED.e || !CAN) return;
     var s = ED.snap, st = {};
@@ -891,7 +931,7 @@
       if (ev.key === 'Escape') ev.target.blur();
       return;
     }
-    var k = ev.key, done = true;
+    var k = ev.key, done = true, mod = ev.ctrlKey || ev.metaKey || ev.altKey;
     if (k >= '1' && k <= '7') { ED.sel = KEYF[+k - 1]; draw(); }
     else if (k === '8') { ED.sel = 'window_start'; draw(); }
     else if (k === '9') { ED.sel = 'window_end'; draw(); }
@@ -903,6 +943,9 @@
     else if (k === 'n' || k === 'N') step(1);
     else if (k === 'p' || k === 'P') step(-1);
     else if (k === 'z' || k === 'Z') revert();
+    else if ((k === 'o' || k === 'O') && !mod) fix('optical');
+    else if ((k === 'e' || k === 'E') && !mod) fix('electrical');
+    else if ((k === 'f' || k === 'F') && !mod) fix('all');
     else if (k === 's' || k === 'S') toggleSup();
     else if (k === 'm' || k === 'M') toggleMark();
     else if (k === 'Delete') del();
