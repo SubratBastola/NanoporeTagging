@@ -48,7 +48,7 @@ def find_set(ref):
                          "ON x.id = s.experiment_id WHERE s.name=?", (str(ref),))
     if not hits:
         raise ValueError(f"no annotation set {ref!r} (give its id or exact name; the 📚 Annotation sets page "
-                         f"lists them, the id is in the address of its QC page: set=…)")
+                         f"shows each set's id next to its name)")
     if len(hits) > 1:
         raise ValueError(f"{len(hits)} sets are called {ref!r}; give the id instead:\n" +
                          "\n".join(f"  {h['id']}  in {h['exp_name']}" for h in hits))

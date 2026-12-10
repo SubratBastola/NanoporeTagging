@@ -102,7 +102,7 @@
     var b = $('qc-bar');
     $('qc-rules').textContent = 'Flags: ' + (B.rules || '');
     var h = '<label>Set <select id="qc-set">' + (B.sets || []).map(function (s) {
-      return '<option value="' + s.id + '"' + (s.id === B.set.id ? ' selected' : '') + '>' + esc(s.name) + ' (' + s.n + ')</option>';
+      return '<option value="' + s.id + '"' + (s.id === B.set.id ? ' selected' : '') + '>' + esc(s.name) + ' (id ' + s.id + ', ' + s.n + ')</option>';
     }).join('') + '</select></label>';
     h += '<label title="Order by each event’s distance from its cluster median in a clustering run (after the flags)">' +
       'Clustering run <select id="qc-run"><option value="">none</option>' + (B.runs || []).map(function (r) {
@@ -119,6 +119,7 @@
       '<span id="qc-szl"></span><button id="qc-larger" type="button" aria-label="larger pictures">+</button></span>';
     h += prefBox('ghost', 'Original positions', 'Points moved in QC: show where they were before, dashed (pictures and editor)');
     h += '<button id="qc-resort" type="button" title="Sort again by the current flags (after fixing events)">↻ Re-sort</button>';
+    if (B.urls.fix) h += '<a class="btn" href="' + B.urls.fix + '" title="Run Fix on every event of this set (or guess traps without NN from its windows); the result is a new set">🔧 Fix traps…</a>';
     b.innerHTML = h;
     $('qc-set').onchange = function () { go({set: this.value}); };
     $('qc-run').onchange = function () { go({set: B.set.id, run: this.value || null}); };
@@ -420,7 +421,7 @@
       '<div class="qc-keys"><b>Mouse:</b> drag a point (O1–O3, E1–E4) or a window edge; drag elsewhere to pan; wheel to zoom; ' +
       'double-click to see the whole event again.<br><b>Keys:</b> <kbd>1</kbd>–<kbd>7</kbd> pick O1…E4, <kbd>8</kbd>/<kbd>9</kbd> window start/end, ' +
       '<kbd>,</kbd><kbd>.</kbd> move it (<kbd>Shift</kbd> ×10), <kbd>Enter</kbd> save, <kbd>→</kbd> or <kbd>N</kbd> next, <kbd>←</kbd> or <kbd>P</kbd> previous, <kbd>Z</kbd> revert, ' +
-      '<kbd>O</kbd> fix optical, <kbd>E</kbd> fix electrical, <kbd>F</kbd> fix all, ' +
+      '<kbd>O</kbd> fix optical, <kbd>H</kbd> fix O2 (highest point), <kbd>E</kbd> fix electrical, <kbd>F</kbd> fix all, ' +
       '<kbd>S</kbd> suppress / un-suppress, <kbd>M</kbd> mark, <kbd>Del</kbd> delete (twice), <kbd>T</kbd> open in Tagger, <kbd>Esc</kbd> close.</div>' +
       '</div></div>' +
       '<div class="qc-msg" id="qe-msg"></div>' +
@@ -429,7 +430,8 @@
       '<button id="qe-save" title="Save the moved points (Enter)">Save</button>' +
       '<button id="qe-revert" title="Back to how this event was when you opened it (Z)">Revert</button>' +
       '<span class="qc-fix"><button id="qe-fix-opt" title="Guess O1, O2, O3 from the optical signal (O). Moves the points; Save keeps them, Revert undoes">Fix optical</button>' +
-      '<button id="qe-fix-elec" title="Guess E1–E4 around O1 and the start of the optical fall (E). Moves the points; Save keeps them, Revert undoes">Fix electrical</button>' +
+      '<button id="qe-fix-o2" title="Put O2 at the highest point of the optical signal between O1 and O3 (H). Moves it; Save keeps it, Revert undoes">Fix O2</button>' +
+      '<button id="qe-fix-elec" title="Guess E1–E4 from O1 and O3 (E). Moves the points; Save keeps them, Revert undoes">Fix electrical</button>' +
       '<button id="qe-fix-all" title="Fix optical, then Fix electrical (F). Moves the points; Save keeps them, Revert undoes">Fix all</button></span>' +
       '<button id="qe-next" title="Next event (→ or N); saves first">Next ▶</button>' +
       '<label class="small" title="Previous and Next save your changes first"><input type="checkbox" id="qe-autosave" checked> save on Previous / Next</label>' +
@@ -444,6 +446,7 @@
     $('qe-save').onclick = function () { save(); };
     $('qe-revert').onclick = function () { revert(); };
     $('qe-fix-opt').onclick = function () { fix('optical'); };
+    $('qe-fix-o2').onclick = function () { fix('o2'); };
     $('qe-fix-elec').onclick = function () { fix('electrical'); };
     $('qe-fix-all').onclick = function () { fix('all'); };
     $('qe-sup').onclick = function () { toggleSup(); };
@@ -528,8 +531,8 @@
   }
   function buttons() {
     var ro = !CAN || !ED || !ED.e;
-    ['qe-save', 'qe-revert', 'qe-sup', 'qe-mark', 'qe-del', 'qe-fix-opt', 'qe-fix-elec', 'qe-fix-all'].forEach(function (id) { $(id).disabled = ro; });
-    if (ED && ED.e && !ED.tr) ['qe-fix-opt', 'qe-fix-elec', 'qe-fix-all'].forEach(function (id) { $(id).disabled = true; });
+    ['qe-save', 'qe-revert', 'qe-sup', 'qe-mark', 'qe-del', 'qe-fix-opt', 'qe-fix-o2', 'qe-fix-elec', 'qe-fix-all'].forEach(function (id) { $(id).disabled = ro; });
+    if (ED && ED.e && !ED.tr) ['qe-fix-opt', 'qe-fix-o2', 'qe-fix-elec', 'qe-fix-all'].forEach(function (id) { $(id).disabled = true; });
     if (!ED || !ED.e) return;
     var confirm = !ED.dirty && !!ED.e.review_required;     // nothing moved: Save confirms NN2's guesses
     $('qe-save').classList.toggle('dirty', !!ED.dirty || confirm);
@@ -828,7 +831,7 @@
     });
   }
   // Fix (fixer.py, 0.1.31): the server guesses where the points go; they move as if dragged
-  var FIXNAME = {optical: 'Fix optical', electrical: 'Fix electrical', all: 'Fix all'};
+  var FIXNAME = {optical: 'Fix optical', o2: 'Fix O2', electrical: 'Fix electrical', all: 'Fix all'};
   function fix(part) {
     if (!ED || !ED.e || !CAN || !ED.tr || ED.fixing) return;
     var id = ED.e.id;
@@ -944,6 +947,7 @@
     else if (k === 'p' || k === 'P') step(-1);
     else if (k === 'z' || k === 'Z') revert();
     else if ((k === 'o' || k === 'O') && !mod) fix('optical');
+    else if ((k === 'h' || k === 'H') && !mod) fix('o2');
     else if ((k === 'e' || k === 'E') && !mod) fix('electrical');
     else if ((k === 'f' || k === 'F') && !mod) fix('all');
     else if (k === 's' || k === 'S') toggleSup();

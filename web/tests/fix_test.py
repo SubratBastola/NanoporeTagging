@@ -1,20 +1,22 @@
-"""Fix (QC editor, 0.1.31): accuracy of the rule-based landmark guesses on synthetic events, then the
-buttons in the QC editor.
+"""Fix (QC editor 0.1.31; O2 and E2/E3 rules and the Fix job 0.1.33): accuracy of the rule-based landmark
+guesses on synthetic events, then the buttons in the QC editor and the Fix job on a whole set.
 
     python tests/fix_test.py [--n 300] [--seed 1] [--chromium PATH] [--no-browser] [--show]
 
 Part 1 makes events that look like the lab's (from screenshots of real traps): the optical signal rises
 in one to three steps over 10-250 ms, the plateau drifts and dips, the fall drops steeply then settles over
 up to 150 ms; some traps have a hump in front of them. The electrical signal wanders, may step to another
-level during the trap, and has an entry spike within 80 ms of the optical rise and an exit spike within
-80 ms of the start of the fall, of either sign; one in five has no entry spike, one in five no exit spike.
+level during the trap, and has an entry spike 5-140 ms after O1 and an exit spike 5-35 ms before O3 (where
+the people checking the lab's events put E2 and E3, 0.1.33), of either sign; one in five has no entry spike,
+one in five no exit spike. O2 is the highest point of the optical signal between O1 and O3.
 Everything goes through the display's 8-pole 100 Hz Bessel filter. The event's window is drawn the way
 event CSVs draw them (often tight: the trap can end after the window). The test feeds fixer.guess the
 window only (no landmarks) and checks every landmark against the truth (shifted by the filter's delay).
 
-Part 2 (with a browser) opens the QC editor on a synthetic set whose landmarks were put in the wrong
-places and checks Fix optical, Fix electrical and Fix all: the points move, nothing is saved until Save,
-Revert puts them back, keys O, E and F do the same.
+Part 2 (with a server) runs Fix on a synthetic set whose landmarks were put in the wrong places: the
+fix API for each part, the Fix job (Guess traps without NN and Fix traps) making new sets, and (with a
+browser) the QC editor: Fix optical, Fix O2, Fix electrical and Fix all move the points, nothing is saved
+until Save, Revert puts them back, keys O, H, E and F do the same.
 """
 import argparse
 import json
@@ -111,12 +113,12 @@ def make_event(rng):
         elec[m] += hi_
     spikes = {}
     e2 = e3 = None
-    for name, at in (("entry", o1), ("exit", fall_start)):
+    for name, at in (("entry", o1), ("exit", o3)):
         has = rng.uniform() > 0.2
         spikes[name] = has
         if not has:
             continue
-        c = at + rng.uniform(-0.08, 0.08)
+        c = at + rng.uniform(0.005, 0.14) if name == "entry" else at - rng.uniform(0.005, 0.035)
         w = rng.uniform(0.003, 0.01)
         a_ = rng.choice([-1, 1]) * rng.uniform(8, 25) * sd
         elec += a_ * np.exp(-0.5 * ((t - c) / w) ** 2)
@@ -125,6 +127,9 @@ def make_event(rng):
         else:
             e3 = c
     opt_f, elec_f = lowpass(opt), lowpass(elec)
+    # O2: the highest point of what the display shows (5 ms running mean) between O1 and O3
+    d_ = filter_delay()
+    o2 = fixer.plateau(t, opt_f, FS, o1 + d_, o3 + d_) - d_
     a = o1 - rng.uniform(0.0, 0.25)
     b = o3 - rng.uniform(-0.25, 0.35)
     b = max(b, a + 0.1)
@@ -137,6 +142,7 @@ def accuracy(n, seed, show=False):
     rng = np.random.default_rng(seed)
     d = filter_delay()
     err = {k: [] for k in ("event_start", "event_plateau", "event_end", "entry_peak_t", "exit_peak_t")}
+    err_given = {k: [] for k in ("event_plateau", "entry_peak_t", "exit_peak_t")}   # from the true O1 and O3
     order_bad, snr_present, snr_absent, fails = 0, [], [], 0
     for i in range(n):
         t, opt, elec, (a, b), truth, spikes, sd = make_event(rng)
@@ -153,6 +159,13 @@ def accuracy(n, seed, show=False):
             if spikes[s]:
                 err[k].append(g[k] - truth[k] - d)
             (snr_present if spikes[s] else snr_absent).append(abs(r["notes"][s + "_snr"]))
+        known = {"event_start": truth["event_start"] + d, "event_end": truth["event_end"] + d}
+        g2 = fixer.guess(t, opt, elec, FS, a, b, "o2+electrical", known)["times"]
+        assert set(g2) == {"event_plateau"} | set(fixer.ELEC_F), g2
+        err_given["event_plateau"].append(g2["event_plateau"] - truth["event_plateau"] - d)
+        for k, s in (("entry_peak_t", "entry"), ("exit_peak_t", "exit")):
+            if spikes[s]:
+                err_given[k].append(g2[k] - truth[k] - d)
         ts = [g[f] for f in fixer.OPT_F]
         te = [g[f] for f in fixer.ELEC_F]
         if not (ts[0] < ts[1] <= ts[2] and te[0] < te[1] < te[2] < te[3]):
@@ -167,6 +180,10 @@ def accuracy(n, seed, show=False):
         v = np.abs(np.array(v)) * 1000
         res[k] = (np.median(v), np.percentile(v, 90), np.mean(v <= 20), np.mean(v <= 50))
         print(f"  {lab[k]:18s} median {res[k][0]:6.1f} ms   90th pct {res[k][1]:6.1f} ms   within 20 ms {100 * res[k][2]:5.1f} %   within 50 ms {100 * res[k][3]:5.1f} %")
+    for k, v in err_given.items():
+        v = np.abs(np.array(v)) * 1000
+        res["given " + k] = (np.median(v), np.percentile(v, 90), np.mean(v <= 20), np.mean(v <= 50))
+        print(f"  {lab[k]:18s} from the true O1, O3: median {np.median(v):5.1f} ms   90th pct {np.percentile(v, 90):5.1f} ms")
     sp, sa = np.array(snr_present), np.array(snr_absent)
     print(f"  spike/noise where there is a spike: median {np.median(sp):.1f} (10th pct {np.percentile(sp, 10):.1f});"
           f" where there is none: median {np.median(sa):.1f} (90th pct {np.percentile(sa, 90):.1f})")
@@ -187,9 +204,11 @@ def main():
     res, fails, order_bad, sp, sa = accuracy(a.n, a.seed, a.show)
     assert fails == 0 and order_bad == 0
     # median and 90th percentile of the absolute error (ms). O3's tail settles inside the noise on slow
-    # falls (up to 290 ms here), so it is looser.
+    # falls (up to 290 ms here), so it is looser; E3 is looked for in the 40 ms before O3, so where O3 is
+    # off by more than that E3 is too (from the true O1 and O3 it is within a few ms).
     limits = {"event_start": (10, 30), "event_plateau": (20, 80), "event_end": (30, 80),
-              "entry_peak_t": (5, 30), "exit_peak_t": (5, 40)}
+              "entry_peak_t": (5, 30), "exit_peak_t": (5, 90),
+              "given event_plateau": (1, 5), "given entry_peak_t": (3, 10), "given exit_peak_t": (3, 10)}
     for k, (med, p90) in limits.items():
         assert res[k][0] <= med and res[k][1] <= p90, (k, res[k])
     assert np.median(sp) > 2 * np.median(sa)
@@ -250,13 +269,18 @@ with db() as con:
                          json={"part": "electrical", "times": {f: g[f] for f in fixer.OPT_F}}).json()
             assert set(re_["times"]) == set(fixer.ELEC_F) and "entry spike" in re_["text"], re_
             assert abs(re_["times"]["entry_peak_t"] - g["entry_peak_t"]) < 0.002
+            # O2 only, from the event's O1 and O3 (the broken ones here): only O2 moves, and it lies between them
+            r2 = s.post(f"{srv.base}/api/qc/events/{e['id']}/fix",
+                        json={"part": "o2", "times": {f: g[f] for f in fixer.OPT_F}}).json()["times"]
+            assert set(r2) == {"event_plateau"} and g["event_start"] <= r2["event_plateau"] <= g["event_end"], r2
         assert good >= 0.95 * len(evs), (good, len(evs))
         after = {x["id"]: x["version"] for x in events()}
         assert all(after[e["id"]] == e["version"] for e in evs), "Fix saved nothing"
         bad = s.post(f"{srv.base}/api/qc/events/{evs[0]['id']}/fix", json={"part": "nonsense"})
         assert bad.status_code == 422 and "Fix could not" in bad.json()["error"], bad.text
         print(f"  server: Fix all put the points of {good} of {len(evs)} broken synthetic events back "
-              f"(O1, E2, E3 within 15 ms, O3 within 30 ms); Fix optical / electrical move only their points; nothing saved")
+              f"(O1, E2, E3 within 15 ms, O3 within 30 ms); Fix optical / O2 / electrical move only their points; nothing saved")
+        job_check(srv, s, exp, sid, evs, d)
 
         from playwright.sync_api import sync_playwright
         errors = []
@@ -304,6 +328,10 @@ with db() as con:
             pg.wait_for_function("/Fix electrical: moved/.test(document.getElementById('qe-msg').textContent)", timeout=15000)
             st = pg.evaluate("window.__nanotagQC.state()")
             assert abs(st["times"]["exit_peak_t"] - end - d) < 0.015, st
+            # H: Fix O2 (Fix optical put O2 at the highest point already)
+            pg.keyboard.press("h")
+            pg.wait_for_function("/Fix O2: /.test(document.getElementById('qe-msg').textContent)", timeout=15000)
+            assert pg.locator("#qe-fix-o2").is_visible()
             # O again: the points are already there
             pg.keyboard.press("o")
             pg.wait_for_function("/already there/.test(document.getElementById('qe-msg').textContent)", timeout=15000)
@@ -326,7 +354,7 @@ print(json.dumps({{"set": r["sname"], "o1": r["event_start"], "e3": r["exit_peak
 """).strip().splitlines()[-1])
         assert got["set"] == "QC_corrected_Tags" and abs(got["o1"] - start - d) < 0.015 and abs(got["e3"] - end - d) < 0.015, got
         assert not errors, errors
-        print("  browser: F / Z / Fix optical / E / O / Save in the QC editor; the fixed points are saved in QC_corrected_Tags")
+        print("  browser: F / Z / Fix optical / E / H / O / Save in the QC editor; the fixed points are saved in QC_corrected_Tags")
     finally:
         srv.stop()
         shutil.rmtree(srv.data, ignore_errors=True)
@@ -334,6 +362,64 @@ print(json.dumps({{"set": r["sname"], "o1": r["event_start"], "e3": r["exit_peak
 
 
 SHOT = None
+
+
+def job_check(srv, s, exp, sid, evs, d):
+    """The Fix job on the whole (broken) set: Guess traps without NN and Fix traps (O2), each a new set."""
+    import release_test as R        # noqa: E402
+    before = {e["id"]: e["version"] for e in evs}
+    R.ok(s.post(f"{srv.base}/experiments/{exp}/fix", data={"mode": "guess", "source_set_id": sid}), "guess")
+    R.ok(s.post(f"{srv.base}/experiments/{exp}/fix", data={"mode": "fix", "part": "o2", "source_set_id": sid}), "fix o2")
+    R.ok(s.post(f"{srv.base}/experiments/{exp}/fix", data={"mode": "fix", "part": "nonsense", "source_set_id": sid}), "bad")
+    jobs_ = srv.wait_jobs(s, exp)["jobs"]
+    fx = [j for j in jobs_ if j["kind"] == "fix"]
+    assert len(fx) == 2 and all(j["status"] == "done" for j in fx), fx
+    got = json.loads(srv.py(f"""
+import json
+from nanotag.db import db, rows, jload
+with db() as con:
+    sets = rows(con, "SELECT id, name, kind, formula, source_json FROM annotation_sets WHERE source_json LIKE '%FIX%' ORDER BY id")
+    out = []
+    for x in sets:
+        ev = rows(con, "SELECT * FROM events WHERE set_id=? AND deleted=0 ORDER BY recording_id, event_no", (x["id"],))
+        out.append({{"id": x["id"], "name": x["name"], "kind": x["kind"], "formula": x["formula"],
+                    "src": jload(x["source_json"]), "events": ev}})
+    orig = rows(con, "SELECT * FROM events WHERE set_id={sid} AND deleted=0 ORDER BY recording_id, event_no")
+print(json.dumps({{"sets": out, "orig": orig}}))
+""").strip().splitlines()[-1])
+    assert len(got["sets"]) == 2, [x["name"] for x in got["sets"]]
+    guess, fixo2 = got["sets"]
+    orig = got["orig"]
+    assert all(e["version"] == before[e["id"]] for e in orig), "the source set is not changed"
+    for x, mode, part in ((guess, "guess", "all"), (fixo2, "fix", "o2")):
+        assert x["kind"] == "nn" and x["src"]["algorithm"] == "FIX" and x["src"]["mode"] == mode and x["src"]["part"] == part
+        assert x["src"]["source_set_id"] == sid and x["src"]["fix_params"]["E3_BEFORE_S"] == fixer.E3_BEFORE_S
+        assert len(x["events"]) == len(orig)
+    assert guess["name"].startswith("Fix · guess from windows · on Tags · ") and fixo2["name"].startswith("Fix · fixed O2 · on Tags")
+    # guess: from the windows alone, the points are back where they belong
+    good = 0
+    for e in guess["events"]:
+        st, en = e["window_start"] + 0.3, e["window_end"] - 0.3
+        good += (abs(e["event_start"] - st - d) < 0.015 and abs(e["entry_peak_t"] - st - d) < 0.015
+                 and abs(e["exit_peak_t"] - en - d) < 0.015 and e["optical_rise"] is not None
+                 and e["entry_peak"] is not None and (e["notes"] or "").startswith("Fix"))
+    assert good >= 0.95 * len(guess["events"]), (good, len(guess["events"]))
+    # Fix O2: only O2 (and the values under it) changed
+    same = [f for f in ("window_start", "window_end", "event_start", "event_end") + fixer.ELEC_F +
+            ("optical_base", "optical_end", "entry_base", "entry_peak", "exit_peak", "exit_base")]
+    for e, o in zip(fixo2["events"], orig):
+        assert all(e[f] == o[f] for f in same), [f for f in same if e[f] != o[f]]
+        assert o["event_start"] <= e["event_plateau"] <= o["event_end"] and e["optical_rise"] is not None
+    # the pages: ids are shown, the new sets say what made them, the Fix buttons are there
+    pg = R.ok(s.get(f"{srv.base}/sets"), "sets page").text
+    assert f"id {sid}</span>" in pg and f"?fix_set={sid}#fix" in pg and "Fix · fixed O2" in pg, "sets page"
+    pg = R.ok(s.get(f"{srv.base}/experiments/{exp}?fix_set={sid}"), "experiment page").text
+    assert 'id="fix"' in pg and "Guess traps without NN" in pg and f"id {fixo2['id']}</span>" in pg and \
+        "Fix (fixer.py) moved O2 only" in pg, "experiment page"
+    pg = R.ok(s.get(f"{srv.base}/experiments/{exp}/qc?set={fixo2['id']}"), "QC page").text
+    assert f"set id {fixo2['id']}" in pg and "fix_set=" in pg, "QC page"
+    print(f"  job: Guess traps without NN put {good} of {len(orig)} events right from the windows; Fix traps (O2) moved only O2; "
+          f"the source set is unchanged; ids and Fix buttons on the sets, experiment and QC pages")
 
 
 if __name__ == "__main__":

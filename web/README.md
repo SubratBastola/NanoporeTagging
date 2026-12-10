@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.32.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.33.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.32.tar.gz
-cd nanotag-0.1.32
+tar xzf nanotag-0.1.33.tar.gz
+cd nanotag-0.1.33
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -229,6 +229,10 @@ You can change them per recording or for all recordings at once. The NN uses the
 ### Step 2: Annotation sets
 
 An annotation set is a named collection of events across all recordings of the experiment.
+Every set has an id, shown in a grey box next to its name on the 📚 Annotation sets page, the
+Annotations tab and the Quality control page, and in the set pickers. `nanotag-admin` commands take
+the id (two experiments can have sets with the same name). The Annotation sets filter also takes an
+id (`46` or `id 46`).
 
 - You can import the legacy CSV/XLSX files: Tagger event files, window lists, or NN `__predicted.xlsx`.
   Rows are matched to recordings by `file_name`, and unmatched rows are reported.
@@ -313,6 +317,44 @@ can have any name (`.pt` or `.pth`). Anything else is refused. Everyone can uplo
 delete the ones they uploaded; an admin picks each algorithm's default. From the command line:
 `sudo nanotag-admin register-model /path/any_name.pth [--default]`.
 
+### Step 3a: Fix on a whole set (rule-based landmarks)
+
+The QC editor's Fix rules (`nanotag/fixer.py`, described in Step 3b) can also run on every event of a
+set, from the **🔧 Fix** button on a set's row (Annotation sets page or Annotations tab), **🔧 Fix
+traps…** on the Quality control page, or the **Fix: rule-based landmarks** card under the 🧠 Neural
+network / Fix tab:
+
+- **Guess traps without NN** places every point from each event's window alone, as **Fix all** does.
+  Start it from the set that holds the windows (for example the imported event CSVs).
+- **Fix traps** moves the points you choose and keeps the others: *O2 only*, *O2 and E1–E4* (O1 and O3
+  kept), *E1–E4* (O1–O3 kept), *O1–O3 from the window* (E1–E4 kept) or *all points from the window*.
+
+Either way the result is a **new set**; the set you start from is not changed. It is named after what
+was done, for example `Fix · fixed O2 · on NN best_opt_strict on Manual tags · 2026-12-10 23:30 · oguz`,
+and records the Fix settings, the NanoTag version, the source set and who ran it when (point at
+"Fix · …" under the set's kind). The values under moved points are read from the display signal as
+in a QC edit. Events Fix can't place keep their points (Fix traps) or stay blank (Guess traps), with
+the reason in their notes. A Fix set can be checked in QC, compared and clustered like any other set.
+"Guess traps" sets use the NN formulas; "Fix traps" sets use the formulas of the set they start from.
+
+**How Fix compares with the NN (0.1.33).** Measured on the 685 events of
+`2026_10_21 B3S6-D1 10fM Taysha BDS 027` that jake changed in QC (`QC_corrected_NN best_opt_strict on
+Manual tags`, set 46), as the share of each point within 25 ms of where jake left it:
+
+| | O1 | O2 | O3 | E1 | E2 | E3 | E4 | all |
+|---|---|---|---|---|---|---|---|---|
+| NN (NN1, best_opt_strict) | 71 % | 7 % | 70 % | 73 % | 69 % | 71 % | 71 % | 62 % |
+| Fix all, from the windows (Guess traps without NN) | 24 % | 57 % | 27 % | 8 % | 16 % | 20 % | 14 % | 24 % |
+| NN, then Fix traps: O2 only | 71 % | 44 % | 70 % | 73 % | 69 % | 71 % | 71 % | 67 % |
+| NN, then Fix traps: O2 and E1–E4 | 71 % | 44 % | 70 % | 16 % | 17 % | 57 % | 34 % | 44 % |
+
+The NN's numbers are flattered: jake started from the NN's points and kept those he agreed with, so
+every point he didn't move counts as a hit for the NN. A fair test needs events placed by hand from
+scratch, starting from a set with windows only (not from the NN's or Fix's points), then ⚖ Compare
+against the NN and Fix sets. What the table does show: jake moved O2 in 98 % of
+the events, to the highest point of the optical signal, and **Fix traps: O2 only** on an NN set gets
+that right far more often than the NN does. Fix's O1/O3 and E1/E4 are not yet a substitute for the NN.
+
 ### Step 3b: Quality control
 
 Wrong landmarks give wrong features, and clustering then sorts on them, which can produce clusters
@@ -380,31 +422,36 @@ events.
     each side, so Previous and Next are instant.
   - **Revert** puts the event back as it was when you opened it, even after a save. A saved revert is
     a new edit in the history.
-  - **Fix optical** (<kbd>O</kbd>), **Fix electrical** (<kbd>E</kbd>) and **Fix all** (<kbd>F</kbd>) guess
-    where the points go and move them there, as if you had dragged them: Save keeps them, Revert undoes
+  - **Fix optical** (<kbd>O</kbd>), **Fix O2** (<kbd>H</kbd>), **Fix electrical** (<kbd>E</kbd>) and
+    **Fix all** (<kbd>F</kbd>) guess where the points go and move them there, as if you had dragged them: Save keeps them, Revert undoes
     them, nothing is saved until then. The message under the plot says which points moved and how big
     the spikes are. The guesses are made on the signal the editor shows, by fixed rules (`nanotag/fixer.py`;
     no neural network):
     - *Optical.* In the event's window plus a margin (0.3 s or a quarter of the window on each side, since a
       trap often ends after its window), the largest rise followed by a fall: three flat levels (before,
       trap, after) fitted to the smoothed signal, the trap above both. **O1** is where the rise leaves the
-      level before, **O2** where it reaches the plateau, **O3** where the fall has settled at the level
-      after. R1–R3 follow, as always.
-    - *Electrical.* **E2** is the point within ±100 ms of O1 farthest from the median level before it,
-      up or down: the entry spike, or the largest excursion there when there is none. **E3** is the same
-      within ±100 ms of where the optical fall starts, measured from the median level after it. **E1**
+      level before, **O3** where the fall has settled at the level after, and **O2** the highest point
+      of the optical signal (5 ms running mean) between them. R1–R3 follow, as always.
+    - *Fix O2* puts O2 at that highest point between O1 and O3 as they are now, and moves nothing else.
+    - *Electrical.* **E2** is the point from O1 to 150 ms after it farthest from the median level of the
+      300 ms before O1, up or down: the entry spike, or the largest excursion there when there is none.
+      **E3** is the same in the 40 ms before O3, measured from the median level of the 300 ms after O3. **E1**
       and **E4** go next to their spike, where the signal is at that median (of 300 ms before E2 / after
       E3), so entry spike = E2 − E1 and exit spike = E3 − E4 measure the spike from the median level.
       The message gives each spike in units of how much that median level wiggles: a range with no spike
       gives around 2–4, below 5 it is called weak.
-    - Fix electrical uses O1 and O3 as they are now (the start of the fall is found between O2 and O3), so
-      fix the optical points first; Fix all does both in that order.
+    - Fix electrical uses O1 and O3 as they are now, so fix the optical points first; Fix all does both
+      in that order.
+    - 0.1.33 changed O2, E2 and E3 to where jake puts them in QC (685 corrected events exported with
+      `nanotag-admin export-snippets`, section 3). Up to 0.1.32 O2 was where the rise reaches the plateau
+      and E2/E3 were looked for ±100 ms around O1 and the start of the fall; those agreed with him on
+      12–15 % of the points within 25 ms. Step 3a has the numbers for the new rules.
     - Checked on synthetic traps made to look like real ones (stepped rises, drifting plateaus, slow
-      falls, a hump before some traps, an electrical level step during the trap, spikes of either sign up
-      to 80 ms from the optical edges, some events without a spike), seen through the display's 100 Hz
-      filter: median error 2–3 ms for O1 and O2, 16 ms for O3 (the end of a slow fall sinks into the
-      noise), under 1 ms for E2 and E3 where there is a spike. Not yet tuned on real recordings:
-      `nanotag-admin export-snippets` (section 3) saves hand-checked events with their signal for that.
+      falls, a hump before some traps, an electrical level step during the trap, spikes of either sign
+      after O1 and just before O3, some events without a spike), seen through the display's 100 Hz
+      filter: median error under 3 ms for O1, 16 ms for O3 (the end of a slow fall sinks into the
+      noise), under 1 ms for E2 and E3 where there is a spike. E3 is looked for in the 40 ms before O3,
+      so where O3 is off by more than that, E3 is too.
   - **Suppress** leaves the event out of clustering. It stays in the set, the Tagger and the exports,
     and **Un-suppress** puts it back. Moving any of its points also un-suppresses it, here or in the
     Tagger.
@@ -415,7 +462,7 @@ events.
   - Every button has a key: <kbd>1</kbd>–<kbd>7</kbd> pick O1…E4, <kbd>8</kbd>/<kbd>9</kbd> the
     window edges, <kbd>,</kbd>/<kbd>.</kbd> move the picked point (<kbd>Shift</kbd> ×10),
     <kbd>Enter</kbd> save, <kbd>→</kbd> or <kbd>N</kbd> next, <kbd>←</kbd> or <kbd>P</kbd> previous,
-    <kbd>Z</kbd> revert, <kbd>O</kbd> / <kbd>E</kbd> / <kbd>F</kbd> fix optical / electrical / all,
+    <kbd>Z</kbd> revert, <kbd>O</kbd> / <kbd>H</kbd> / <kbd>E</kbd> / <kbd>F</kbd> fix optical / O2 / electrical / all,
     <kbd>S</kbd> suppress, <kbd>M</kbd> mark, <kbd>Del</kbd> delete, <kbd>T</kbd> Tagger,
     <kbd>Esc</kbd> close.
 - Saving goes through the same server code as the Tagger: the values under moved points are read from

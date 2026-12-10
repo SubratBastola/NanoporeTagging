@@ -1,4 +1,5 @@
-"""Background jobs: ingest, folder import, NN landmark detection, clustering, bundle import.
+"""Background jobs: ingest, folder import, NN landmark detection, Fix (rule-based landmarks), clustering,
+bundle import.
 
 Jobs are rows in the `jobs` table. The worker (worker.py) claims queued jobs and
 runs them in separate processes. Each job function receives a JobContext for
@@ -20,7 +21,7 @@ import pandas as pd
 from . import annotations as A
 from . import legacy
 from .config import cfg
-from .db import db, jdump, jload, now, one, rows, tx
+from .db import EVENT_FIELDS as EVENT_FIELDS_ALL, db, jdump, jload, now, one, rows, tx
 
 
 # ------------------------------------------------------------------ queue API
@@ -104,14 +105,14 @@ def _cleanup_cancelled(job, params):
         if out_dir.exists():
             shutil.rmtree(out_dir, ignore_errors=True)
         notes.append(f"clustering run {run_id} marked cancelled, partial outputs removed")
-    elif kind == "nn":
+    elif kind in ("nn", "fix"):
         from .deletion import delete_set
         with db() as con:
             cand = rows(con, "SELECT id, name, source_json FROM annotation_sets WHERE kind='nn'")
         for s in cand:
             if (jload(s["source_json"], {}) or {}).get("job_id") == job["id"]:
                 delete_set(s["id"])
-                notes.append(f"partial NN set '{s['name']}' deleted")
+                notes.append(f"partial {'Fix' if kind == 'fix' else 'NN'} set '{s['name']}' deleted")
     elif kind == "ingest":
         rid = params.get("recording_id")
         with db() as con:
@@ -403,6 +404,109 @@ def _nn_blank(e, note):
             "notes": note}
 
 
+# ------------------------------------------------------------------ Fix (0.1.33)
+FIX_KEEP = ("event_no", "window_start", "window_end", "sensor", "analytes", "solution")
+
+
+def job_fix(params, ctx, job):
+    """Fix (fixer.py) on every event of a set -> a new set (kind 'nn', algorithm 'FIX').
+
+    mode 'guess' ("Guess traps without NN"): every point from the event's window alone, as Fix all does.
+    mode 'fix' ("Fix traps"): the points named by part (algorithms.FIX_PARTS) are moved, the others kept.
+    Values under the moved points are read from the display signal, like a QC edit; the derived measures
+    (duration, OSC, spikes) are computed from them with the set's formula."""
+    from . import algorithms as AL
+    from . import fixer
+    from . import store
+    from .qc import ELEC_VAL as QC_ELEC_VAL, OPT_VAL as QC_OPT_VAL
+
+    mode = params.get("mode") or "fix"
+    part = "all" if mode == "guess" else (params.get("part") or "o2")
+    if mode not in ("guess", "fix") or part not in AL.FIX_PARTS:
+        raise ValueError(f"unknown Fix mode {mode!r} or part {part!r}")
+    src_set = A.get_set(int(params["source_set_id"]))
+    exp_id = src_set["experiment_id"]
+    with db() as con:
+        recs = {r["id"]: r for r in rows(con, "SELECT * FROM recordings WHERE experiment_id=?", (exp_id,))}
+    evs = A.list_events(src_set["id"])
+    if not evs:
+        raise ValueError("The source annotation set has no events to process.")
+    t_run = time.time()
+    what = "guess from windows" if mode == "guess" else "fixed " + AL.FIX_PARTS[part][1]
+    out_name = A.unique_set_name(exp_id, params.get("out_name") or
+                                 AL.set_name("Fix", what, src_set["name"], job["created_by"], t_run))
+    formula = "nn" if mode == "guess" else (src_set.get("formula") or "nn")
+    out_id = A.create_set(exp_id, out_name, job["created_by"], kind="nn", formula=formula,
+                          source={"job_id": job["id"], "algorithm": "FIX", "mode": mode, "part": part,
+                                  "script": "fixer.py", "nanotag_version": cfg().VERSION,
+                                  "fix_params": fixer.params(), "run_at": t_run, "run_by": job["created_by"],
+                                  "source_set_id": src_set["id"], "source_set_name": src_set["name"]})
+    ctx.log(f"Fix ({'guess every point from the windows' if mode == 'guess' else AL.FIX_PARTS[part][0]}) "
+            f"on '{src_set['name']}' (set {src_set['id']}): {len(evs)} event(s)")
+    ctx.log(f"Output set: '{out_name}' (id {out_id}), formula {formula}")
+
+    def vals(rec, times):
+        out = {}
+        fs, n = float(rec["display_fs"]), int(rec["display_n"])
+        for f, t in times.items():
+            if t is None:
+                continue
+            if f in QC_OPT_VAL:
+                for k, role in zip(QC_OPT_VAL[f], ("role_opt", "role_optref")):
+                    if rec.get(role) is not None:
+                        v = store.values_at(rec["zarr_path"], int(rec[role]), [t], fs, n)[0]
+                        out[k] = float(v) if np.isfinite(v) else None
+            elif f in QC_ELEC_VAL and rec.get("role_elec") is not None:
+                v = store.values_at(rec["zarr_path"], int(rec["role_elec"]), [t], fs, n)[0]
+                out[QC_ELEC_VAL[f]] = float(v) if np.isfinite(v) else None
+        return out
+
+    stats = {"ok": 0, "failed": 0, "no_window": 0}
+    by_rec = {}
+    for e in evs:
+        by_rec.setdefault(e["recording_id"], []).append(e)
+    done = 0
+    for rec_id, lst in by_rec.items():
+        rec = recs.get(rec_id)
+        out = []
+        for e in lst:
+            if mode == "guess":
+                ev = {k: e.get(k) for k in FIX_KEEP}
+                ev["notes"] = None
+            else:
+                ev = {k: e.get(k) for k in EVENT_FIELDS_ALL}
+            try:
+                if not rec or rec["status"] != "ready" or not rec["zarr_path"]:
+                    raise fixer.FixError("the recording is not ready")
+                if mode == "guess":
+                    if _fnum(e.get("window_start")) is None or _fnum(e.get("window_end")) is None:
+                        stats["no_window"] += 1
+                        raise fixer.FixError("no window")
+                    probe = {"recording_id": rec_id, "window_start": e["window_start"], "window_end": e["window_end"]}
+                    r = fixer.fix(probe, "all")
+                else:
+                    r = fixer.fix(e, part)
+                moved = {f: v for f, v in r["times"].items() if f in fixer.OPT_F + fixer.ELEC_F}
+                ev.update(moved)
+                ev.update(vals(rec, moved))
+                if mode == "guess":
+                    ev["notes"] = ("Fix: " + r["text"]) if r.get("text") else "Fix"
+                stats["ok"] += 1
+            except fixer.FixError as ex:
+                note = f"Fix could not guess the points: {ex}"
+                ev["notes"] = note if mode == "guess" or not ev.get("notes") else f"{ev['notes']}; {note}"
+                if str(ex) != "no window":
+                    stats["failed"] += 1
+            out.append(ev)
+            done += 1
+            if done % 10 == 0:
+                ctx.progress(done / len(evs), f"{done}/{len(evs)} events")
+        A.insert_events(out_id, rec_id, out, job["created_by"], action="fix")
+        ctx.log(f"  {rec['file_name'] if rec else rec_id}: saved {len(out)} event(s)")
+    ctx.log(f"Done: {stats}")
+    return {"set_id": out_id, "set_name": out_name, **stats}
+
+
 # ------------------------------------------------------------------ clustering
 def job_cluster(params, ctx, job):
     from . import vendor
@@ -619,6 +723,7 @@ JOB_FUNCS = {
     "ingest": job_ingest,
     "import_files": job_import_files,
     "nn": job_nn,
+    "fix": job_fix,
     "cluster": job_cluster,
     "import_bundle": job_import_bundle,
 }

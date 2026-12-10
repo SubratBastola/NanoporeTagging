@@ -458,17 +458,9 @@ def _register_routes(app):
         for s_ in sets:
             if s_.get("qc_of_set_id") in by_id:
                 by_id[s_["qc_of_set_id"]]["corrected_name"] = s_["name"]
-        for s_ in sets:                     # which algorithm and checkpoint made an NN set
+        for s_ in sets:                     # which algorithm (and checkpoint) made an NN or Fix set
             src = jload(s_.get("source_json"), {}) or {}
-            s_["algo"] = s_["algo_title"] = None
-            if s_["kind"] == "nn":
-                algo = src.get("algorithm") or "NN1"
-                s_["algo"] = " · ".join(x for x in (algo, src.get("model_file") or (src.get("model") and src["model"] + ".pt"))
-                                        if x)
-                s_["algo_title"] = (f"{AL.label(algo)} with checkpoint {src.get('model_file') or src.get('model')} "
-                                    f"(sha256 {str(src.get('model_sha256') or '')[:12]})"
-                                    + (f", run {fmt_ts(src['run_at'])} by {src.get('run_by')}" if src.get("run_at") else "")
-                                    + (f", on the windows of {src['source_set_name']}" if src.get("source_set_name") else ""))
+            s_["algo"], s_["algo_title"] = AL.describe(src, s_["kind"])
         return CO.tree(sets)
 
     # ---------------------------------------------------------------- all annotation sets (0.1.29)
@@ -577,7 +569,7 @@ def _register_routes(app):
                             key=lambda x: ["DC", "AC", "AOM", "AC-AOM", "baseline", "other"].index(x)
                             if x in ["DC", "AC", "AOM", "AC-AOM", "baseline", "other"] else 99)
         return render_template("experiment.html", exp=exp, recs=recs, sets=sets, runs=runs, models=models,
-                               algorithms=AL.ALGORITHMS, default_algorithm=AL.DEFAULT_ALGORITHM,
+                               algorithms=AL.ALGORITHMS, default_algorithm=AL.DEFAULT_ALGORITHM, fix_parts=AL.FIX_PARTS,
                                can_delete_exp=auth.can_delete_experiment(current_user, exp),
                                can_delete_recs=auth.can_delete_experiment(current_user, exp),
                                conditions=conditions,
@@ -1137,6 +1129,30 @@ def _register_routes(app):
         flash(f"NN job #{jid} queued. Results appear as a new annotation set when it finishes.", "ok")
         return back()
 
+    @app.post("/experiments/<int:exp_id>/fix")
+    def run_fix(exp_id):
+        """Guess traps without NN (mode=guess) or Fix traps (mode=fix, part=...) on a whole set -> a new set (0.1.33)."""
+        from . import algorithms as AL
+        get_exp_or_404(exp_id)
+        s = get_set_or_404(int(request.form["source_set_id"]))
+        if s["experiment_id"] != exp_id:
+            abort(404)
+        mode = request.form.get("mode") or "fix"
+        part = request.form.get("part") or "o2"
+        if mode not in ("guess", "fix") or part not in AL.FIX_PARTS:
+            flash("Unknown Fix option.", "error")
+            return back()
+        if not A.list_events(s["id"]):
+            flash(f"Set '{s['name']}' has no events.", "error")
+            return back()
+        jid = jobs.enqueue("fix", {"source_set_id": s["id"], "mode": mode, "part": part,
+                                   "out_name": request.form.get("out_name", "").strip() or None},
+                           current_user.username, exp_id)
+        what = "Guess traps without NN" if mode == "guess" else "Fix traps"
+        flash(f"{what} job #{jid} queued on '{s['name']}' (set {s['id']}). The result appears as a new annotation "
+              f"set when it finishes (Jobs tab).", "ok")
+        return back()
+
     @app.post("/experiments/<int:exp_id>/cluster")
     def run_cluster(exp_id):
         get_exp_or_404(exp_id)
@@ -1220,7 +1236,8 @@ def _register_routes(app):
             for x in A.list_sets(e["id"]):
                 src = jload(x.get("source_json"), {}) or {}
                 sets.append({"id": x["id"], "name": x["name"], "exp_id": e["id"], "exp": e["name"], "n": x["n_events"],
-                             "kind": x["kind"], "algo": (src.get("algorithm") or "NN1") if x["kind"] == "nn" else None})
+                             "kind": x["kind"], "algo": (("Fix" if src.get("algorithm") == "FIX" else src.get("algorithm") or "NN1")
+                                                         if x["kind"] == "nn" else None)})
         qcs = CMP.qc_sets([x["id"] for x in sets])
         raw = {}
         for e in exps:
@@ -1416,7 +1433,8 @@ def _register_routes(app):
                 "rules": QC.QC_RULES,
                 "urls": {"events": url_for("api_qc_events", set_id=sid), "thumbs": url_for("api_qc_thumbs", set_id=sid),
                          "event": url_for("api_qc_event", event_id=0)[:-1], "page": url_for("qc_page", exp_id=exp_id),
-                         "details": url_for("api_qc_details", set_id=sid)}}
+                         "details": url_for("api_qc_details", set_id=sid),
+                         "fix": url_for("experiment", exp_id=exp_id, fix_set=sid) + "#fix"}}
         return render_template("qc.html", exp=exp, s=s, boot=json.dumps(boot).replace("</", "<\\/"))
 
     @app.get("/api/qc/sets/<int:set_id>/events")

@@ -33,9 +33,48 @@ ALGORITHMS = {
 }
 DEFAULT_ALGORITHM = "NN1"
 
+# Rule-based landmark guesses (fixer.py), run by the Fix job (jobs.job_fix), not by the NN form (0.1.33).
+FIX = {"label": "Fix · fixer.py", "script": "fixer.py",
+       "about": "rule-based landmark guesses (the QC editor's Fix buttons) for every event of a set"}
+FIX_PARTS = {        # part -> (what the form says, short name for set names and labels)
+    "o2": ("O2 only (keep O1, O3 and E1–E4)", "O2"),
+    "o2+electrical": ("O2 and E1–E4 (keep O1, O3)", "O2+E"),
+    "electrical": ("E1–E4 (keep O1–O3)", "E"),
+    "optical": ("O1–O3 from the window (keep E1–E4)", "O"),
+    "all": ("all points from the window", "all"),
+}
+
 
 def label(algo):
+    if algo == "FIX":
+        return FIX["label"]
     return ALGORITHMS.get(algo, {}).get("label", algo or "?")
+
+
+def describe(src, kind="nn"):
+    """(short, long) labels of the algorithm that made a set, from its source_json; (None, None) if none."""
+    src = src or {}
+    if kind != "nn":
+        return None, None
+    algo = src.get("algorithm") or "NN1"
+    when = ""
+    if src.get("run_at"):
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(src["run_at"]))
+    if algo == "FIX":
+        part = FIX_PARTS.get(src.get("part") or "all", ("", src.get("part") or ""))
+        short = "Fix · " + ("guess from windows" if src.get("mode") == "guess" else "fixed " + part[1])
+        long_ = (("Fix (fixer.py) guessed every point from the event windows of " if src.get("mode") == "guess"
+                  else f"Fix (fixer.py) moved {part[0]} of ") + f"{src.get('source_set_name') or 'a set'}"
+                 + (f" (set {src['source_set_id']})" if src.get("source_set_id") else "")
+                 + (f", NanoTag {src['nanotag_version']}" if src.get("nanotag_version") else "")
+                 + (f", run {when} by {src.get('run_by')}" if when else ""))
+        return short, long_
+    short = " · ".join(x for x in (algo, src.get("model_file") or (src.get("model") and src["model"] + ".pt")) if x)
+    long_ = (f"{label(algo)} with checkpoint {src.get('model_file') or src.get('model')} "
+             f"(sha256 {str(src.get('model_sha256') or '')[:12]})"
+             + (f", run {when} by {src.get('run_by')}" if when else "")
+             + (f", on the windows of {src['source_set_name']}" if src.get("source_set_name") else ""))
+    return short, long_
 
 
 # ------------------------------------------------------------------ checkpoints

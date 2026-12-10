@@ -1,8 +1,20 @@
-"""Fix: rule-based guesses of an event's landmarks for the QC editor (0.1.31).
+"""Fix: rule-based guesses of an event's landmarks (0.1.31; O2 and E2/E3 rules changed in 0.1.33).
 
-The QC editor's Fix optical / Fix electrical / Fix all buttons call fix(): the points move as if dragged
-(nothing is saved; Save keeps them, Revert undoes them). The guesses are made on the signal the editor
-shows (the display store: the Tagger-filtered 10 kHz signal), so what you see is what was measured.
+The QC editor's Fix buttons call fix(): the points move as if dragged (nothing is saved; Save keeps them,
+Revert undoes them). The Fix job (jobs.job_fix) does the same for every event of a set and saves the result
+as a new set: "Guess traps without NN" (from each event's window only) or "Fix traps" (from its points).
+The guesses are made on the signal the editor shows (the display store: the Tagger-filtered 10 kHz signal),
+so what you see is what was measured.
+
+Parts (guess(part=...)): optical (O1-O3 from the window), electrical (E1-E4 from the event's O1 and O3),
+all (optical, then electrical), o2 (O2 between the event's O1 and O3), o2+electrical (O2 and E1-E4 from
+the event's O1 and O3, which are kept).
+
+0.1.33: tuned on 685 events jake corrected in QC (2026_10_21 B3S6-D1 10fM Taysha BDS 027, export-snippets
+of set 46). His O2 is the highest point of the optical signal between O1 and O3 (the NN puts it at the end
+of the rise); his E3 is the largest electrical excursion just before O3, and his E2 comes after O1. The old
+rules (O2 at the start of the plateau, E3 around the start of the fall) agreed with him on 12 % of O2s and
+E3s within 25 ms; the new ones on 44-59 % (O2) and 61 % (E3) given his O1 and O3.
 
 Optical (O1, O2, O3; R1-R3 share their times). A trap raises the optical signal: rise, plateau, fall.
   1. Search the event's window plus a margin (max(0.3 s, a quarter of the window) on each side; the end
@@ -15,24 +27,26 @@ Optical (O1, O2, O3; R1-R3 share their times). A trap raises the optical signal:
      Tolerance = max(2.5 x noise, 10 % of the step), noise = MAD of the smoothed signal around a 51 ms
      running median.
      O1 = walking back from the rise, the first point back at the level before.
-     O2 = the first point after O1 at the early plateau level (tolerance with 5 % instead of 10 %).
+     O2 = the highest point of the optical signal (5 ms running mean) between O1 and O3 (0.1.33; up to
+          0.1.32 it was the first point after O1 at the early plateau level).
      fall start = walking back from the fall, the last point still at the late plateau level.
      O3 = the first point after the fall back at the level after (5 % too) that stays within twice that
      for 30 ms: settled.
 
-Electrical (E1-E4), from O1 (entry) and the start of the optical fall (exit):
-  E2 = the point within +-100 ms of O1 farthest from the median electrical level before that range
-       (either sign): the entry spike, or, if there is none, the largest excursion there.
+Electrical (E1-E4), from O1 (entry) and O3 (exit) (0.1.33; up to 0.1.32: +-100 ms around O1 and around
+the start of the optical fall):
+  E2 = the point from O1 to 150 ms after it farthest from the median electrical level of the 300 ms
+       before O1 (either sign): the entry spike, or, if there is none, the largest excursion there.
   E1 = the median level before the spike (median of the 300 ms before the spike starts), placed at the
        last point before the spike where the signal is at that median.
-  E3 = the point within +-100 ms of the start of the optical fall farthest from the median level after that
-       range; E4 = the median level after the exit spike, at the first point after it at that median.
+  E3 = the point in the 40 ms before O3 farthest from the median level of the 300 ms after O3;
+  E4 = the median level after the exit spike, at the first point after it at that median.
   Both spikes are also given in units of how much the level they are measured from varies (1.4826 x MAD
   of the 300 ms used for E1's / E4's median): the largest wiggle of a range with no spike is around 2-4 of
   these units, a clear spike is well above.
 
-Fix electrical uses O1 and O3 as they are now (the start of the fall is found between O2 and O3);
-when O1-O3 are not all placed, it uses the optical guesses.
+Fix electrical (and o2, o2+electrical) use O1 and O3 as they are now; when O1 and O3 are not both placed,
+they use the optical guesses.
 """
 import math
 
@@ -49,12 +63,16 @@ STAY_S = 0.03                             # O3: settled for this long
 TOL_SIGMA, TOL_FRAC = 2.5, 0.10     # O1 and the start of the fall
 TOL_FRAC_IN = 0.05                     # O2 and O3: at the plateau / settled after the fall
 MIN_SEG_S = 0.02
-SPIKE_S = 0.100              # spike search +- around the optical edge
+SPIKE_S = 0.100              # (up to 0.1.32) spike search +- around the optical edge
+E2_AFTER_S = 0.150           # E2: from O1 to this long after it
+E3_BEFORE_S = 0.040          # E3: this long before O3, up to O3
+PEAK_SMOOTH_S = 0.005        # O2: running mean before taking the highest point
 BASE_S = 0.300               # median level before / after a spike
 ELEC_SMOOTH_S = 0.002        # light running mean on the electrical channel
 MAX_SPAN_S = 120.0
 WEAK_SPIKE = 5.0             # below this many units a spike is called weak
 
+PARTS = ("optical", "electrical", "all", "o2", "o2+electrical")
 OPT_F = ("event_start", "event_plateau", "event_end")
 ELEC_F = ("entry_base_t", "entry_peak_t", "exit_peak_t", "exit_base_t")
 
@@ -187,8 +205,27 @@ def optical(t, opt, fs, a, b):
     stay = np.array([keep[i:i + w].all() for i in range(len(keep))]) if len(keep) else keep
     o3 = first_after(tf, near & stay, tf + POST_FAR_S) or first_after(tf, near, tf + POST_FAR_S) or (tf + 0.05)
     o2 = min(max(o2, o1 + 1e-3), fs_)
+    if o3 <= o1:
+        o3 = max(o1 + 2e-3, tf)
     notes = {"opt_step": p_early - pre, "opt_noise": sig}
-    return {"event_start": o1, "event_plateau": o2, "event_end": o3, "fall_start": max(fs_, o2)}, notes
+    return {"event_start": o1, "event_plateau": plateau(t, opt, fs, o1, o3), "event_end": o3,
+            "fall_start": max(fs_, o2)}, notes
+
+
+def plateau(t, opt, fs, o1, o3):
+    """O2: the highest point of the optical signal (PEAK_SMOOTH_S running mean) between O1 and O3."""
+    t = np.asarray(t, dtype=float)
+    m = (t >= o1) & (t <= o3)
+    if m.sum() < 2:
+        return float((o1 + o3) / 2)
+    y = _finite(np.asarray(opt, dtype=float)[m])
+    w = max(1, int(round(PEAK_SMOOTH_S * fs)))
+    if w > 1 and len(y) > w:
+        y = np.convolve(y, np.ones(w) / w, mode="same")
+        k = w // 2                      # the running mean is biased toward the ends; don't pick those
+        y[:k] = y[k]
+        y[-k:] = y[-k - 1]
+    return float(t[m][int(np.argmax(y))])
 
 
 def fall_start(t, opt, fs, o2, o3):
@@ -214,7 +251,7 @@ def fall_start(t, opt, fs, o2, o3):
 
 
 def electrical(t, elec, fs, entry_at, exit_at):
-    """E1-E4 around the optical entry (O1) and the start of the optical fall, and the spikes in noise units."""
+    """E1-E4 from O1 (entry_at) and O3 (exit_at), and the spikes in noise units."""
     y = _finite(elec)
     w = max(1, int(round(ELEC_SMOOTH_S * fs)))
     e = np.convolve(y, np.ones(w) / w, mode="same") if w > 1 else y
@@ -222,14 +259,13 @@ def electrical(t, elec, fs, entry_at, exit_at):
     sig = _sigma(e1, FS1)
     gap = 1.0 / fs
 
-    # entry: the search range must end before the exit range starts
-    s0, s1 = entry_at - SPIKE_S, entry_at + SPIKE_S
-    x0, x1 = exit_at - SPIKE_S, exit_at + SPIKE_S
+    # entry from O1 to E2_AFTER_S after it, exit in the E3_BEFORE_S before O3; the entry range ends at the
+    # middle of the trap at the latest, so the two don't overlap
+    s0, s1 = entry_at, entry_at + E2_AFTER_S
+    x0, x1 = exit_at - E3_BEFORE_S, exit_at
     mid = (entry_at + exit_at) / 2
     if s1 > mid:
-        s1 = mid
-    if x0 < mid:
-        x0 = mid
+        s1 = max(mid, s0 + 2 * gap)
     base_in = _med(t, e, s0 - BASE_S, s0)
     m = (t >= s0) & (t <= s1)
     if m.sum() < 2:
@@ -256,7 +292,7 @@ def electrical(t, elec, fs, entry_at, exit_at):
     # exit
     x0 = max(x0, t[i2] + 0.005)
     x1 = max(x1, x0 + 0.002)
-    base_out = _med(t, e, x1, x1 + BASE_S)
+    base_out = _med(t, e, exit_at, exit_at + BASE_S)
     m = (t >= x0) & (t <= x1)
     if m.sum() < 2:
         raise FixError("no electrical signal around the optical exit")
@@ -287,33 +323,38 @@ def electrical(t, elec, fs, entry_at, exit_at):
 
 
 def guess(t, opt, elec, fs, a, b, part="all", times=None):
-    """The landmark times Fix proposes. part: 'optical', 'electrical' or 'all'. times: the event's current
-    times (Fix electrical uses its O1-O3). Returns {'times': {field: t}, 'notes': {...}, 'text': str}."""
-    if part not in ("optical", "electrical", "all"):
-        raise FixError("part must be optical, electrical or all")
+    """The landmark times Fix proposes. part: one of PARTS (see the top of this file). times: the event's
+    current times (electrical, o2 and o2+electrical use its O1 and O3).
+    Returns {'times': {field: t}, 'notes': {...}, 'text': str}."""
+    if part not in PARTS:
+        raise FixError("part must be one of " + ", ".join(PARTS))
     times = times or {}
     t = np.asarray(t, dtype=float)
     out, notes, said = {}, {}, []
-    have_opt = all(_ok(times.get(f)) for f in OPT_F) and times["event_start"] < times["event_end"]
+    have_opt = (_ok(times.get("event_start")) and _ok(times.get("event_end"))
+                and float(times["event_start"]) < float(times["event_end"]))
     if part in ("optical", "all") or not have_opt:
         g, n_ = optical(t, opt, fs, a, b)
         notes.update(n_)
         if part in ("optical", "all"):
             out.update({f: g[f] for f in OPT_F})
         else:
-            said.append("O1–O3 are not all placed, so their guesses were used")
-        entry_at, exit_at = g["event_start"], g["fall_start"]
+            said.append("O1 and O3 are not both placed, so their guesses were used")
+            if part in ("o2", "o2+electrical"):
+                out.update({f: g[f] for f in OPT_F})
+        entry_at, exit_at = g["event_start"], g["event_end"]
+        notes["fall_start"] = g["fall_start"]
     else:
-        o1, o2, o3 = (float(times[f]) for f in OPT_F)
-        entry_at, exit_at = o1, fall_start(t, opt, fs, max(o1, min(o2, o3)), o3)
-    if part in ("electrical", "all"):
+        entry_at, exit_at = float(times["event_start"]), float(times["event_end"])
+        if part in ("o2", "o2+electrical"):
+            out["event_plateau"] = plateau(t, opt, fs, entry_at, exit_at)
+    if part in ("electrical", "all", "o2+electrical"):
         g, n_ = electrical(t, elec, fs, entry_at, exit_at)
         out.update(g)
         notes.update(n_)
         for k, lab in (("entry_snr", "entry"), ("exit_snr", "exit")):
             v = abs(notes[k])
             said.append(f"{lab} spike {v:.1f}× noise" + (" (weak)" if v < WEAK_SPIKE else ""))
-    notes["fall_start"] = exit_at
     out = {k: round(float(v), 5) for k, v in out.items()}
     return {"times": out, "notes": {k: float(v) for k, v in notes.items()}, "text": "; ".join(said)}
 

@@ -922,8 +922,8 @@ def run_source(run):
         src = src or {}
         about = []
         if s and s["kind"] == "nn":
-            about.append(" · ".join(x for x in ((src.get("algorithm") or "NN1"),
-                                                src.get("model_file") or (src.get("model") and src["model"] + ".pt")) if x))
+            from .algorithms import describe
+            about.append(describe(src, "nn")[0])
         elif s:
             about.append({"import": "imported", "manual": "tagged by hand"}.get(s["kind"], s["kind"]))
         if s and s.get("qc_of_set_id") is not None:

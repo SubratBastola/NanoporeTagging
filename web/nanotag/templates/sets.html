@@ -25,7 +25,7 @@
 <p class="muted small" style="margin:0 0 4px">Every set you can see, by experiment. A set's QC corrections (QC_corrected_…) and its clones
   are listed under it. Red flags and "modified in QC" are counted when the page opens.</p>
 <div class="st-bar">
-  <input type="search" id="st-q" placeholder="Filter by set name…" autocomplete="off">
+  <input type="search" id="st-q" placeholder="Filter by set name or id…" autocomplete="off">
   <label class="small">Experiment <select id="st-exp"><option value="">all</option>
     {% for g in groups %}<option value="{{ g.exp.id }}"{% if want_exp == g.exp.id %} selected{% endif %}>{{ g.exp.name }}</option>{% endfor %}</select></label>
   <label class="small"><input type="checkbox" id="st-empty"> hide sets without events</label>
@@ -41,7 +41,7 @@
     {% for s in g.sets %}
     <tr class="{{ 'child' if s.depth else '' }}{{ ' corr' if s.qc_of_set_id is not none else '' }}" style="--d:{{ s.depth }}"
         data-name="{{ s.name|lower }}" data-n="{{ s.n_events }}" data-id="{{ s.id }}">
-      <td class="name">{% if s.depth %}<span class="arrow">↳</span>{% endif %}<b>{{ s.name }}</b>
+      <td class="name">{% if s.depth %}<span class="arrow">↳</span>{% endif %}<b>{{ s.name }}</b> <span class="set-id" title="The set's id: nanotag-admin commands take it, and it is in the address of its QC page (set=…)">id {{ s.id }}</span>
         {% if s.qc_of_set_id is not none %}<span class="st-tag corr" title="The QC corrections of {{ s.qc_of_name }}">QC corrections</span>{% endif %}
         {% if s.cloned_from_name %}<span class="st-tag clone" title="Clone of {{ s.cloned_from_name }}">clone</span>{% endif %}
         {% if s.locked %}<span class="badge locked">locked</span>{% endif %}
@@ -58,6 +58,8 @@
            title="{{ 'Quality control (opens its QC corrections)' if s.corrected_id else 'Quality control' }}">🔍 QC</a>{% endif %}
         {% if g.ready_rec %}<a class="btn small" href="/tagger/?rec={{ g.ready_rec }}&set={{ s.id }}">🏷 Tagger</a>{% endif %}
         <a class="btn small" href="{{ url_for('experiment', exp_id=g.exp.id) }}?cluster_set={{ s.id }}#clustering">📊 Cluster</a>
+        {% if s.n_events %}<a class="btn small" href="{{ url_for('experiment', exp_id=g.exp.id) }}?fix_set={{ s.id }}#fix"
+           title="Fix traps, or guess traps without NN, on this set: a new set">🔧 Fix</a>{% endif %}
         <a class="btn small" href="{{ s.compare }}" title="{{ 'Compare with its QC corrections' if s.corrected_id else ('Compare with the set it corrects' if s.qc_of_set_id is not none and s.parent else 'Compare with other sets') }}">⚖ Compare</a>
         <details><summary class="btn small" title="A copy that is a set of its own, with its own QC corrections">⧉ Clone</summary>
           <form method="post" action="{{ url_for('set_clone', set_id=s.id) }}" class="row">
@@ -80,7 +82,7 @@
     document.querySelectorAll('.st-exp').forEach(function (d) {
       var any = false;
       d.querySelectorAll('tr[data-id]').forEach(function (tr) {
-        var on = (!t || tr.dataset.name.indexOf(t) >= 0) && !(em.checked && tr.dataset.n === '0');
+        var on = (!t || tr.dataset.name.indexOf(t) >= 0 || tr.dataset.id === t.replace(/^(id|#)\s*/, '')) && !(em.checked && tr.dataset.n === '0');
         tr.style.display = on ? '' : 'none'; any = any || on;
       });
       d.style.display = (!want || d.dataset.exp === want) && any ? '' : 'none';

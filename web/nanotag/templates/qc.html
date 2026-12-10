@@ -77,7 +77,7 @@
 </style>
 <div class="small muted"><a href="{{ url_for('experiments') }}">Experiments</a> ›
   <a href="{{ url_for('experiment', exp_id=exp.id) }}#annotations">{{ exp.name }}</a> ›</div>
-<h1 style="margin-top:2px">Quality control</h1>
+<h1 style="margin-top:2px">Quality control <span class="set-id" style="font-size:14px" title="The set's id: nanotag-admin commands take it">set id {{ s.id }}</span></h1>
 <div class="qc-rules">Every event of the set, the suspicious ones first. Click an event (or press Enter on it) to
   check and fix it. <span id="qc-rules"></span></div>
 <div class="qc-corr" id="qc-corr" style="display:none"></div>

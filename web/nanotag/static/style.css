@@ -157,3 +157,8 @@ table.t th.sortable { cursor: pointer; user-select: none; }
 table.t th.sortable:hover { color: var(--accent); }
 table.t th.sortable .arrow { color: #9ca3af; font-size: 11px; }
 table.t th.sortable.sorted .arrow { color: var(--accent); }
+
+/* a set's id, shown next to its name (0.1.33): nanotag-admin commands take it */
+.set-id { display:inline-block; font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#374151;
+          background:#f3f4f6; border:1px solid #e5e7eb; border-radius:4px; padding:0 5px; margin-left:4px;
+          vertical-align:1px; user-select:all; font-weight:400; white-space:nowrap; }
