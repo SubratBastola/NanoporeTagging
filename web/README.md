@@ -118,18 +118,19 @@ Export, Jobs, Settings.
   file name** and created if needed (see below). There are also one-click buttons on each experiment row. The list shows
   each experiment's number of annotation sets and HTML cluster reports and its creator; click the
   **Reports**, **Created** or **Creator** heading to sort by it (click again to reverse).
-- **📚 Annotation sets** lists every set you can see, grouped by experiment. Each set's QC corrections
+- **📚 Annotation sets** lists every set you can see, grouped by experiment, each with its id next to
+  its name. Each set's QC corrections
   (QC_corrected_…) and its clones are indented under it. Columns: what made it (algorithm and
-  checkpoint, import, manual), events, review required, flags (red flags and warnings, as Quality
+  checkpoint, Fix, import, manual), events, review required, flags (red flags and warnings, as Quality
   control counts them), modified in QC, suppressed, and the last change (who, when). Buttons on each
-  row: 🔍 QC (a set with corrections opens them), 🏷 Tagger, 📊 Cluster, ⚖ Compare (a set with its
-  corrections in one click), ⧉ Clone and ⬇ CSV (more formats in the experiment's Annotations tab).
-  Filter by name or experiment, or hide sets without events (remembered). The flag and "modified"
+  row: 🔍 QC (a set with corrections opens them), 🏷 Tagger, 📊 Cluster, 🔧 Fix (Step 3a), ⚖ Compare (a
+  set with its corrections in one click), ⧉ Clone and ⬇ CSV (more formats in the experiment's
+  Annotations tab). Filter by name, id or experiment, or hide sets without events (remembered). The flag and "modified"
   counts fill in a moment after the page opens. In an experiment, **📚 Annotation sets** is the first
   entry of its sidebar, and its Annotations tab lists the sets in the same order.
 - **📈 Reports** lists every HTML cluster report with its experiment and annotation set(s), newest first.
 - **Experiment pages** have tabs:
-  **Recordings · Annotations · Neural network · Clustering · Export · Jobs · Settings & access**.
+  **Recordings · Annotations · Neural network / Fix · Clustering · Export · Jobs · Settings & access**.
 - **📁 Files** is a browser for the server folders NanoTag can read. From it you can:
   - see which experiment each ABF is already in;
   - upload files and create folders in the incoming folder;
@@ -655,7 +656,7 @@ including the ABFs. **Import bundle** on the Experiments page recreates it on an
 Queued jobs can be **cancelled** and running ones **stopped** (⏹ Stop on the ⏱ Jobs page, the
 experiment's Jobs tab, the job's log page, or a clustering run's row). A running job's process and
 everything it started are ended within a few seconds and half-done results are removed: a stopped
-clustering run is marked *cancelled* without outputs, a stopped NN job leaves no partial set, a stopped
+clustering run is marked *cancelled* without outputs, a stopped NN or Fix job leaves no partial set, a stopped
 ingest keeps the previous display data (or asks for Re-ingest). Files already copied by an import job
 stay. Only the person who started a job, or an admin, can stop it.
 
