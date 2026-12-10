@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Compare outputs{% endblock %}
+{% block content %}
+<style>
+  .cmp{--ref:#191919;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;
+       --seq0:#cce3fd;--seq1:#9dc8f7;--seq2:#6aabf1;--seq3:#338ced;--seq4:#2370cd;--seq5:#0f4a96}
+  .cmp-tabs{display:flex;gap:4px;border-bottom:1px solid #e5e7eb;margin:6px 0 12px}
+  .cmp-tabs button{border:0;background:none;padding:8px 14px;font-size:14px;color:#374151;border-bottom:2px solid transparent;cursor:pointer}
+  .cmp-tabs button.on{color:#1d4ed8;border-bottom-color:#2563eb;font-weight:600}
+  .cmp-ctl{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;margin-bottom:10px}
+  .cmp-ctl label{font-size:13px;color:#374151}
+  .cmp-ctl select{font-size:13px;padding:3px 6px;max-width:460px}
+  .cmp-list{border:1px solid #e5e7eb;border-radius:6px;max-height:190px;overflow:auto;padding:4px 8px;min-width:380px;background:#fff;font-size:13px}
+  .cmp-list .g{font-size:11.5px;color:#6b7280;margin-top:4px}
+  .cmp-list label{display:block;white-space:nowrap}
+  .cmp-list .qcb{font-size:11.5px;margin-left:6px}
+  .chip{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  .cmp-sum{font-size:13px;margin:6px 0;line-height:1.7}
+  .cmp-sum .s{margin-right:16px;white-space:nowrap}
+  table.cmp-t{border-collapse:collapse;font-size:12.5px;margin:4px 0 12px;background:#fff}
+  table.cmp-t th,table.cmp-t td{padding:3px 8px;border-bottom:1px solid #f1f5f9;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  table.cmp-t th{color:#4b5563;font-weight:500;border-bottom:1px solid #e5e7eb}
+  table.cmp-t td:first-child,table.cmp-t th:first-child{text-align:left}
+  .cmp-blocks{display:flex;flex-wrap:wrap;gap:18px}
+  .cmp-split{display:flex;gap:12px;align-items:stretch;height:640px;margin-top:8px}
+  .cmp-rows{width:460px;overflow:auto;border:1px solid #e5e7eb;border-radius:6px;background:#fff}
+  .cmp-rows table{width:100%;border-collapse:collapse;font-size:12px}
+  .cmp-rows td,.cmp-rows th{padding:3px 6px;border-bottom:1px solid #f1f5f9;white-space:nowrap;text-align:right}
+  .cmp-rows td:first-child,.cmp-rows th:first-child{text-align:left;max-width:150px;overflow:hidden;text-overflow:ellipsis}
+  .cmp-rows th{position:sticky;top:0;background:#f9fafb;font-weight:500;color:#4b5563}
+  .cmp-rows tr{cursor:pointer}.cmp-rows tr:hover td{background:#f8fafc}.cmp-rows tr.cur td{background:#dbeafe}
+  .cmp-rows .nf{color:#b91c1c}
+  .cmp-view{flex:1;display:flex;flex-direction:column;border:1px solid #e5e7eb;border-radius:6px;background:#fff;min-width:0}
+  .cmp-vhead{padding:6px 10px;border-bottom:1px solid #e5e7eb;font-size:13px;display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+  .cmp-plot{flex:1;position:relative;min-height:0}
+  .cmp-plot canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+  .cmp-times{max-height:170px;overflow:auto;border-top:1px solid #e5e7eb}
+  .cmp-times table.cmp-t{margin:0}
+  .muted2{color:#6b7280}
+  .heat td.c{cursor:pointer;min-width:56px;text-align:center}
+  .heat td.c:hover{outline:2px solid #111827;outline-offset:-2px}
+  .heat td.c.cur{outline:2px solid #111827;outline-offset:-2px}
+  .heat .sub{display:block;font-size:10.5px;opacity:.85}
+  .bar{display:inline-block;height:9px;background:#9ca3af;border-radius:2px;vertical-align:middle}
+  #cmp-sankey{width:100%;max-width:900px;height:420px}
+  .cmp-note{font-size:12px;color:#6b7280;margin:4px 0}
+</style>
+<div class="cmp">
+<h1 style="margin:4px 0">Compare outputs</h1>
+<div class="cmp-note">Compare annotation sets (landmarks found by different algorithms, by hand, or a set before and after its
+  QC edits) or two clustering runs. Nothing is changed here.</div>
+<div class="cmp-tabs"><button id="t-sets" type="button">Annotation sets</button><button id="t-runs" type="button">Clustering runs</button></div>
+
+<section id="p-sets">
+  <div class="cmp-ctl">
+    <label>Experiment<br><select id="c-exp"></select></label>
+    <label>Reference<br><select id="c-ref"></select></label>
+    <div><span style="font-size:13px;color:#374151">Compare with (up to 6)</span><div class="cmp-list" id="c-sets"></div></div>
+    <div style="align-self:flex-end;display:flex;flex-direction:column;gap:6px">
+      <button class="primary" id="c-go" type="button">Compare</button>
+      <a class="btn small" id="c-csv" href="#" style="display:none">⬇ CSV</a>
+    </div>
+  </div>
+  <div class="cmp-note">Events are matched to the reference events of the same ABF file by the overlap of their windows (or of O1–O3
+    when an event has no window). <b>What changed in QC</b> compares a set as it was before its QC edits with the set now.</div>
+  <div id="c-out"></div>
+</section>
+
+<section id="p-runs" style="display:none">
+  <div class="cmp-ctl">
+    <label>Run A<br><select id="r-a"></select></label><label>K<br><select id="r-ka"></select></label>
+    <label>Run B<br><select id="r-b"></select></label><label>K<br><select id="r-kb"></select></label>
+    <div style="align-self:flex-end"><button class="primary" id="r-go" type="button">Compare</button></div>
+  </div>
+  <div class="cmp-note">The two runs' events are paired: the same event when both runs clustered the same set, otherwise matched by
+    ABF file and window as for annotation sets. The cluster reports are not changed.</div>
+  <div id="r-out"></div>
+</section>
+</div>
+<script>window.NANOTAG_CMP = {{ boot|safe }};</script>
+<script src="{{ asset('compare.js') }}"></script>
+{% endblock %}

@@ -1081,6 +1081,148 @@ def _register_routes(app):
         flash(f"Clustering queued: {', '.join(queued)}.", "ok")
         return back()
 
+    # ---------------------------------------------------------------- compare outputs (compare.py)
+    def _spec_or_404(spec):
+        from . import compare as CMP
+        try:
+            sid, before = CMP.parse_spec(spec)
+        except ValueError:
+            abort(400)
+        get_set_or_404(sid)
+        return f"{sid}:before" if before else str(sid)
+
+    def _cmp_specs():
+        ref = _spec_or_404(request.args.get("ref") or abort(400))
+        specs = [_spec_or_404(x) for x in (request.args.get("sets") or "").split(",") if x.strip()][:6]
+        return ref, specs
+
+    def _cmp_cell_only():
+        """Reference event ids of a clustering-compare cell (?cell=a:b:ka:kb:ca:cb), or None."""
+        from . import compare as CMP
+        from . import cluster_view as CV
+        cell = request.args.get("cell")
+        if not cell:
+            return None
+        try:
+            a, b, ka, kb, ca, cb = cell.split(":")
+            ra, rb = CV.get_run(int(a)), CV.get_run(int(b))
+            if ra is None or rb is None:
+                abort(404)
+            ev = CMP.cell_events(ra, rb, int(ka), int(kb), int(ca) if ca != "" else None, int(cb) if cb != "" else None)
+        except ValueError:
+            abort(400)
+        return {x["a"] for x in ev if x["a"] is not None} | {x["b"] for x in ev if x["a"] is None and x["b"] is not None}
+
+    @app.get("/compare")
+    def compare_page():
+        from . import compare as CMP
+        exps = auth.visible_experiments(current_user)
+        sets = []
+        for e in exps:
+            for x in A.list_sets(e["id"]):
+                src = jload(x.get("source_json"), {}) or {}
+                sets.append({"id": x["id"], "name": x["name"], "exp_id": e["id"], "exp": e["name"], "n": x["n_events"],
+                             "kind": x["kind"], "algo": (src.get("algorithm") or "NN1") if x["kind"] == "nn" else None})
+        qcs = CMP.qc_sets([x["id"] for x in sets])
+        for x in sets:
+            x["qc"] = x["id"] in qcs
+        ids = [e["id"] for e in exps]
+        with db() as con:
+            runs = rows(con, f"SELECT id, name, experiment_id, final_k, set_ids_json, created_at FROM cluster_runs "
+                             f"WHERE status='done' AND experiment_id IN ({','.join('?' * len(ids)) or 'NULL'}) "
+                             f"ORDER BY id DESC", ids)
+        en = {e["id"]: e["name"] for e in exps}
+        boot = {"exps": [{"id": e["id"], "name": e["name"]} for e in exps], "sets": sets,
+                "runs": [{"id": r["id"], "name": r["name"], "exp_id": r["experiment_id"], "exp": en.get(r["experiment_id"], ""),
+                          "k": r["final_k"], "set_ids": jload(r["set_ids_json"], [])} for r in runs],
+                "q": {k: request.args.get(k) for k in ("exp", "mode", "ref", "sets", "a", "b", "ka", "kb", "cell", "focus")},
+                "urls": {"sets": url_for("api_compare_sets"), "csv": url_for("api_compare_csv"),
+                         "event": url_for("api_compare_event"), "trace": url_for("api_compare_trace"),
+                         "runs": url_for("api_compare_runs"), "cell": url_for("api_compare_cell"),
+                         "page": url_for("compare_page"), "qc": "/experiments/{exp}/qc?set={set}",
+                         "plotly": (f"/report-assets/plotly-{_plotly_asset()[0]}.min.js" if _plotly_asset()[0] else None)}}
+        return render_template("compare.html", boot=json.dumps(boot).replace("</", "<\\/"))
+
+    @app.get("/api/compare/sets")
+    def api_compare_sets():
+        from . import compare as CMP
+        ref, specs = _cmp_specs()
+        try:
+            return jsonify(CMP.compare_sets(ref, specs, only=_cmp_cell_only()))
+        except Exception as e:      # noqa: BLE001
+            app.logger.exception("compare %s with %s failed", ref, specs)
+            return jsonify({"error": str(e)}), 500
+
+    @app.get("/api/compare/sets.csv")
+    def api_compare_csv():
+        from . import compare as CMP
+        ref, specs = _cmp_specs()
+        res = CMP.compare_sets(ref, specs, only=_cmp_cell_only(), with_times=True)
+        head, body = CMP.csv_table(res)
+        import pandas as pd
+        df = pd.DataFrame(body, columns=head)
+        name = re.sub(r"[^A-Za-z0-9._ -]+", "_", f"compare {res['ref']['name']}")[:80]
+        return Response(df.to_csv(index=False), mimetype="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+
+    @app.get("/api/compare/event")
+    def api_compare_event():
+        from . import compare as CMP
+        specs = [_spec_or_404(x) for x in (request.args.get("specs") or "").split(",") if x.strip()]
+        ids = [(int(x) if x.strip().isdigit() else None) for x in (request.args.get("ids") or "").split(",")]
+        if len(ids) != len(specs):
+            abort(400)
+        ev = CMP.event_view(list(zip(specs, ids)))
+        have = [x for x in ev if x]
+        tr = None
+        if have:
+            ts = [t for x in have for t in x["times"].values() if t is not None]
+            if ts:
+                a, b = min(ts), max(ts)
+                w = max(b - a, 0.02)
+                try:
+                    t0, t1 = a - 0.3 * w, b + 0.3 * w
+                    tr = QC.trace({"recording_id": have[0]["rec"], "window_start": t0, "window_end": t1}, t0, t1, points=1800)
+                except Exception as ex:     # noqa: BLE001
+                    app.logger.warning("compare trace failed: %s", ex)
+        return jsonify({"events": ev, "trace": tr, "rec": have[0]["rec"] if have else None})
+
+    @app.get("/api/compare/trace")
+    def api_compare_trace():
+        rec = get_rec_or_404(request.args.get("rec", type=int) or abort(400))
+        t0, t1 = request.args.get("t0", type=float), request.args.get("t1", type=float)
+        if t0 is None or t1 is None or not t1 > t0:
+            abort(400)
+        return jsonify({"trace": QC.trace({"recording_id": rec["id"], "window_start": t0, "window_end": t1}, t0, t1,
+                                          points=1800)})
+
+    @app.get("/api/compare/runs")
+    def api_compare_runs():
+        from . import compare as CMP
+        from . import cluster_view as CV
+        ra, rb = CV.get_run(request.args.get("a", type=int) or 0), CV.get_run(request.args.get("b", type=int) or 0)
+        if ra is None or rb is None:
+            abort(404)
+        ka = request.args.get("ka", type=int) or int(ra["final_k"])
+        kb = request.args.get("kb", type=int) or int(rb["final_k"])
+        try:
+            return jsonify(CMP.compare_runs(ra, rb, ka, kb))
+        except Exception as e:      # noqa: BLE001
+            app.logger.exception("compare runs %s / %s failed", ra["id"], rb["id"])
+            return jsonify({"error": str(e)}), 500
+
+    @app.get("/api/compare/runs/cell")
+    def api_compare_cell():
+        from . import compare as CMP
+        from . import cluster_view as CV
+        ra, rb = CV.get_run(request.args.get("a", type=int) or 0), CV.get_run(request.args.get("b", type=int) or 0)
+        if ra is None or rb is None:
+            abort(404)
+        ca, cb = request.args.get("ca", ""), request.args.get("cb", "")
+        ev = CMP.cell_events(ra, rb, request.args.get("ka", type=int), request.args.get("kb", type=int),
+                             int(ca) if ca != "" else None, int(cb) if cb != "" else None)
+        return jsonify({"events": ev[:2000], "n": len(ev)})
+
     # ---------------------------------------------------------------- quality control (qc.py)
     def _qc_event(event_id, edit=False):
         e = A.get_event(event_id)

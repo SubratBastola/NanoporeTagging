@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.25.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.26.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.25.tar.gz
-cd nanotag-0.1.25
+tar xzf nanotag-0.1.26.tar.gz
+cd nanotag-0.1.26
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -109,7 +109,7 @@ or nginx in front with a certificate for HTTPS.
 ## 2. Everyday use
 
 Everything starts from the **menu in the upper-left corner** of every page, including the Tagger:
-🧪 Experiments · 📈 Reports (not in the Tagger's short menu) · 📂 Import folder · 📁 Files · ⏱ Jobs · 🧠 Models · ⚙ Admin · users (admins only) · ❓ Help ·
+🧪 Experiments · 📈 Reports · ⚖ Compare (these two are not in the Tagger's short menu) · 📂 Import folder · 📁 Files · ⏱ Jobs · 🧠 Models · ⚙ Admin · users (admins only) · ❓ Help ·
 🔑 Change password · 🚪 Log out. Below it is a list of **tools for the page you are on**. On an experiment
 page, for example: Add ABF files, Import event CSV, Open Tagger, Run neural network, Run clustering,
 Export, Jobs, Settings.
@@ -466,6 +466,57 @@ Outputs:
 - a ZIP with every file the desktop "Save Results" writes, plus the one-file HTML report (the report
   page's cached previews are not put in the ZIP);
 - a labels CSV that maps each event to its cluster.
+
+### Step 5: Compare outputs
+
+**⚖ Compare** (main menu, and **⚖ Compare outputs** in an experiment's sidebar) compares annotation sets
+or clustering runs. It changes nothing.
+
+**Annotation sets.** Pick a **reference** (for example the hand-tagged set) and up to six sets to compare
+with it (NN1, NN2, other checkpoints, other people's tags). Sets from other experiments can be listed
+too ("list sets of other experiments too"). A set with QC edits also appears as **"(before QC edits)"**:
+the set with every point and value put back where it was before its first QC edit and the events
+deleted after QC started brought back. **What changed in QC** under such a set compares it before its
+QC edits with the set now: what the contractor moved, by how much, and what he deleted.
+
+- Events are matched to the reference events of the same ABF file (by file name, so a set in another
+  experiment works) by the overlap of their windows, or of O1–O3 when an event has no window: at least
+  20 % overlap (intersection over union), best pairs first, one to one.
+- A line per set: how many reference events it found, how many it missed, how many it has that the
+  reference doesn't, and its review-required and suppressed counts.
+- **Per landmark**, the set minus the reference: the share of reference points it has too, the median
+  and 90th percentile of the absolute difference, the median difference (positive = later), the share
+  within 5, 10 and 20 ms, how many moved by more than 0.5 ms, and a histogram of the differences (bins
+  at ±0.5, 2, 5, 10, 20 and 50 ms; point at a bar for its count).
+- **Per feature** (duration, OSC, RefOSC, entry and exit spike): the median difference and the median
+  absolute difference, each set with its own formulas.
+- **The events**, those that differ most first: not found, then a point only one side has, then the
+  largest difference. Clicking one (or <kbd>↑</kbd> <kbd>↓</kbd>) draws it: optical, opt-ref and
+  electrical in three panels one above the other, with every set's points in its own color (reference
+  black and solid, the others dashed, each point labelled), and a table of each set's times with the
+  difference from the reference, its measures and its status. Wheel zooms, drag pans, double-click
+  shows the whole event again.
+- **⬇ CSV**: one row per reference event, with each set's time per landmark and its difference from
+  the reference.
+- The address keeps the choice, so a comparison can be bookmarked or sent to a colleague.
+
+**Clustering runs.** Pick run A and run B and a K for each (the recommended K first; any K the run
+kept). Their events are paired: the same event when both clustered the same set, otherwise matched by
+file and window as above (an NN1 run against an NN2 run on the same windows works).
+
+- How many events are in both runs and in only one.
+- **Adjusted Rand index** of the paired events (1 = the same grouping, 0 = no better than chance), and
+  the share of paired events in **corresponding clusters**, each cluster of A paired with one of B so
+  that as many events as possible agree.
+- **A cross table**: paired events per cluster of A (rows) and of B (columns), shaded by the share of
+  the row, the corresponding pairs ringed, plus the events only one run has. Clicking a cell lists its
+  events; when the two runs clustered different sets, **Compare their landmarks** opens the annotation
+  comparison of just those events.
+- **A Sankey diagram** of the paired events from A's clusters to B's, in the reports' cluster colors
+  and names.
+- **Cluster medians** of both runs side by side (the values of Cluster median properties).
+
+The cluster reports themselves are not changed.
 
 ### Bundles
 

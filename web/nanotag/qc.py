@@ -167,11 +167,13 @@ def qc_mods(events, set_id=None):
             continue
         e = evs[eid]
         orig = {f: _num(e.get(f)) for f in MOVABLE}
+        orig_all = {}                           # every field those edits touched (times and values)
         for h in reversed(hl[first:]):          # undo every edit since the first QC edit
             before = jload(h["before_json"], {}) or {}
             for f in MOVABLE:
                 if f in before:
                     orig[f] = _num(before[f])
+            orig_all.update(before)
         counted = [h for h in hl[first:] if _counted(h, since)]
         last = {}
         for h in counted:
@@ -187,7 +189,8 @@ def qc_mods(events, set_id=None):
                             "by": who["username"] if who else None, "at": who["at"] if who else None})
         out[eid] = {"modified": bool(changes), "by": counted[-1]["username"], "at": counted[-1]["at"],
                     "editors": [{"user": u, "at": t} for u, t in sorted(last.items(), key=lambda x: x[1])],
-                    "original": {c["field"]: c["from"] for c in changes}, "changes": changes}
+                    "original": {c["field"]: c["from"] for c in changes}, "changes": changes,
+                    "first_at": hl[first]["at"], "original_all": orig_all}
     return out
 
 

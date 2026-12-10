@@ -9,6 +9,7 @@
   <a href="#annotations" data-go="annotations" data-focus="import">📄 Import event CSV</a>
   {% if first_ready and sets %}<a href="/tagger/?rec={{ first_ready[0].id }}&set={{ sets[0].id }}">🏷 Open Tagger</a>{% endif %}
   {% if sets %}<a href="{{ url_for('qc_page', exp_id=exp.id) }}">🔍 Quality control</a>{% endif %}
+  {% if sets %}<a href="{{ url_for('compare_page', exp=exp.id) }}">⚖ Compare outputs</a>{% endif %}
   <a href="#nn" data-go="nn">🧠 Run neural network</a>
   <a href="#clustering" data-go="clustering">📊 Run clustering</a>
   <a href="#export" data-go="export">⬇ Export CSV / results</a>
