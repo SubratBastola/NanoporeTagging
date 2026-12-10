@@ -81,6 +81,8 @@ def delete_set(set_id):
     with db() as con, tx(con):
         con.execute("DELETE FROM event_history WHERE set_id=?", (set_id,))
         con.execute("DELETE FROM annotation_sets WHERE id=?", (set_id,))
+        # its QC_corrected_ set stays a corrected set, linked to nothing (0.1.28)
+        con.execute("UPDATE annotation_sets SET qc_of_set_id=? WHERE qc_of_set_id=?", (-int(set_id), int(set_id)))
 
 
 def set_locked(set_id, locked):
@@ -90,7 +92,15 @@ def set_locked(set_id, locked):
 
 def rename_set(set_id, name):
     with db() as con:
+        old = one(con, "SELECT name FROM annotation_sets WHERE id=?", (set_id,))
         con.execute("UPDATE annotation_sets SET name=? WHERE id=?", (name.strip(), set_id))
+        # its QC_corrected_ set follows the new name when it still has the matching one (0.1.28)
+        c = one(con, "SELECT id, name FROM annotation_sets WHERE qc_of_set_id=?", (int(set_id),))
+        if old and c and c["name"] == "QC_corrected_" + old["name"]:
+            try:
+                con.execute("UPDATE annotation_sets SET name=? WHERE id=?", ("QC_corrected_" + name.strip(), c["id"]))
+            except Exception:       # noqa: BLE001  (that name is taken: keep the old one)
+                pass
 
 
 def revision(set_id):

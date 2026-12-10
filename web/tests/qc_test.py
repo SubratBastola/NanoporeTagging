@@ -54,6 +54,9 @@ def setup(srv, tmp):
                                                        "out_name": "NN run"}), "nn")
     srv.wait_jobs(s, exp, timeout=900)
     nn = next(x["id"] for x in s.get(f"{srv.base}/api/experiments/{exp}").json()["sets"] if x["name"] == "NN run")
+    # QC works on the set's QC corrections (0.1.28): these checks run on QC_corrected_NN run, where QC
+    # changes events in place (corrections_test.py covers how the corrected set is made)
+    nn = int(srv.py(f"from nanotag import corrections as CO; print(CO.make_corrected({nn}, 'admin')[0]['id'])"))
     return s, exp, nn
 
 

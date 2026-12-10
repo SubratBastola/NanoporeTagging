@@ -89,38 +89,55 @@ def check_sets(srv, s, exp, sid, nn1, nn2, hand, hexp):
     d = ok(s.get(f"{api}/sets", params={"ref": hand, "sets": nn1}), "sets").json()
     h = d["sets"][0]
     assert h["matched"] == 15 and h["extra"] == n - 15 and all(l["med_abs"] == 0 for l in h["landmarks"] if l["n"]), h
-    # QC edits: move O2 of two events, delete one -> "before QC edits" against now
+    # QC (0.1.28: in QC_corrected_nn1): move O2 of two events, delete one -> nn1 against its corrections
     evs = ok(s.get(f"{srv.base}/api/qc/sets/{nn1}/events"), "qc").json()["events"]
     moved = [e["id"] for e in evs if not e["red"]][:2]
-    for eid in moved:
-        e = ok(s.get(f"{srv.base}/api/qc/events/{eid}"), "ev").json()["event"]
-        ok(s.post(f"{srv.base}/api/qc/events/{eid}/save", json={"times": {"event_plateau": e["times"]["event_plateau"] + 0.012},
-                                                                 "version": e["version"]}), "save")
     gone = [e["id"] for e in evs if e["id"] not in moved][0]
-    ok(s.post(f"{srv.base}/api/qc/events/{gone}/delete", json={}), "delete")
+    corr = None
+    for eid in moved:
+        if corr:
+            eid = int(srv.py(f"from nanotag import corrections as CO; print(CO.mapped_event({corr}, {eid})['id'])"))
+        e = ok(s.get(f"{srv.base}/api/qc/events/{eid}"), "ev").json()["event"]
+        r = ok(s.post(f"{srv.base}/api/qc/events/{eid}/save", json={"times": {"event_plateau": e["times"]["event_plateau"] + 0.012},
+                                                                     "version": e["version"]}), "save").json()
+        corr = corr or r["moved"]["set_id"]
+    gone_c = int(srv.py(f"from nanotag import corrections as CO; print(CO.mapped_event({corr}, {gone})['id'])"))
+    ok(s.post(f"{srv.base}/api/qc/events/{gone_c}/delete", json={}), "delete")
+    cname = sets_of(srv, s, exp)
+    cname = next(k for k, v in cname.items() if v["id"] == corr)
+    assert cname == "QC_corrected_nn1", cname
     page = ok(s.get(f"{srv.base}/compare"), "page").text
     boot = json.loads(re.search(r"window\.NANOTAG_CMP = (\{.*?\});</script>", page).group(1).replace("<\\/", "</"))
-    assert next(x for x in boot["sets"] if x["id"] == nn1)["qc"], "the set now has QC edits"
-    d = ok(s.get(f"{api}/sets", params={"ref": f"{nn1}:before", "sets": nn1}), "before").json()
+    b1 = next(x for x in boot["sets"] if x["id"] == nn1)
+    assert b1["corrected_id"] == corr and not b1["qc"] and next(x for x in boot["sets"] if x["id"] == corr)["qc_of"] == nn1
+    d = ok(s.get(f"{api}/sets", params={"ref": nn1, "sets": corr}), "nn1 vs corrected").json()
     q = d["sets"][0]
-    assert d["ref"]["n"] == n and d["ref"]["name"].endswith("(before QC edits)") and q["matched"] == n - 1 and q["missing"] == 1, q
+    assert d["ref"]["n"] == n and q["matched"] == n - 1 and q["missing"] == 1, q
     o2 = q["landmarks"][1]
     assert o2["changed"] == 2 and o2["hist"][9] == 2 and all(l["changed"] == 0 for k, l in enumerate(q["landmarks"]) if k != 1), q["landmarks"]
-    assert d["rows"][0]["cells"] == [None] and d["rows"][0]["ref"]["id"] == gone and d["rows"][0]["ref"]["deleted"]
+    assert d["rows"][0]["cells"] == [None] and d["rows"][0]["ref"]["id"] == gone
     assert {r["ref"]["id"] for r in d["rows"][1:3]} == set(moved), "the moved events come next"
-    # the event panel: before and now, the signal
-    ev = ok(s.get(f"{api}/event", params={"specs": f"{nn1}:before,{nn1}", "ids": f"{moved[0]},{moved[0]}"}), "event").json()
+    src = json.loads(srv.py(f"import json; from nanotag import annotations as A; "
+                            f"print(json.dumps({{e['id']: e['source_event_id'] for e in A.list_events({corr})}}))"))
+    assert all(src[str(r["cells"][0]["id"])] == r["ref"]["id"] for r in d["rows"] if r["cells"][0]), "paired with the event each came from"
+    # the corrected set before its own QC edits is nn1 again
+    d = ok(s.get(f"{api}/sets", params={"ref": f"{corr}:before", "sets": nn1}), "before").json()
+    assert d["ref"]["n"] == n and all(l["changed"] == 0 for l in d["sets"][0]["landmarks"] if l["n"]), d["sets"][0]["landmarks"]
+    # the event panel: original and corrected, the signal
+    mc = int(srv.py(f"from nanotag import corrections as CO; print(CO.mapped_event({corr}, {moved[0]})['id'])"))
+    ev = ok(s.get(f"{api}/event", params={"specs": f"{nn1},{corr}", "ids": f"{moved[0]},{mc}"}), "event").json()
     b4, now = ev["events"]
     assert abs((now["times"]["event_plateau"] - b4["times"]["event_plateau"]) - 0.012) < 1e-6 and ev["trace"]["channels"], ev["events"]
     tr = ok(s.get(f"{api}/trace", params={"rec": ev["rec"], "t0": b4["times"]["event_start"] - 0.05,
                                           "t1": b4["times"]["event_end"] + 0.05}), "trace").json()["trace"]
     assert len(tr["channels"]) == 3 and len(tr["channels"][0]["t"]) > 100
     # CSV
-    x = ok(s.get(f"{api}/sets.csv", params={"ref": f"{nn1}:before", "sets": f"{nn1},{nn2}"}), "csv")
+    x = ok(s.get(f"{api}/sets.csv", params={"ref": nn1, "sets": f"{corr},{nn2}"}), "csv")
     import pandas as pd
     df = pd.read_csv(io.BytesIO(x.content))
-    assert len(df) == n and "O2 [nn1] - ref (ms)" in df.columns and "found [nn2]" in df.columns, list(df.columns)[:8]
-    assert (df["O2 [nn1] - ref (ms)"].abs() > 11).sum() == 2
+    col = "O2 [QC_corrected_nn1] - ref (ms)"
+    assert len(df) == n and col in df.columns and "found [nn2]" in df.columns, list(df.columns)[:8]
+    assert (df[col].abs() > 11).sum() == 2
     # access: a restricted experiment's set is not shown to someone without access
     srv.py("from nanotag import auth; auth.add_user('cid', 'Cid-pass-2026!!', enforce_policy=False)")
     srv.py(f"from nanotag.db import db\nwith db() as con: con.execute('UPDATE experiments SET restricted=1 WHERE id={hexp}')")
@@ -130,9 +147,9 @@ def check_sets(srv, s, exp, sid, nn1, nn2, hand, hexp):
                         u.get(f"{srv.base}/compare").text).group(1).replace("<\\/", "</"))["sets"]]
     srv.py(f"from nanotag.db import db\nwith db() as con: con.execute('UPDATE experiments SET restricted=0 WHERE id={hexp}')")
     print(f"  sets: NN1 vs NN2 ({n} matched), a set vs itself (all 0), the window set as reference, a set in another experiment "
-          "(matched by file name), before QC edits vs now (2 moved O2 by 12 ms, 1 deleted listed first), event panel and "
-          "trace, CSV, restricted experiments hidden")
-    return moved
+          "(matched by file name), nn1 vs QC_corrected_nn1 (paired by origin; 2 moved O2 by 12 ms, 1 deleted listed first), "
+          "the corrected set before its QC edits = nn1, event panel and trace, CSV, restricted experiments hidden")
+    return corr
 
 
 def check_runs(srv, s, exp, nn1, nn2):
@@ -175,13 +192,13 @@ def check_runs(srv, s, exp, nn1, nn2):
 PRINT_STYLE = """([sel, prop]) => { const e = document.querySelector(sel); return e ? getComputedStyle(e)[prop] : null; }"""
 
 
-def check_pdf(pg, srv, nn1, nn2, a, b, keep):
+def check_pdf(pg, srv, nn1, nn2, a, b, keep, corr):
     """Save as PDF in both modes: the print copy, its colors in print media, and a real PDF from it."""
     import subprocess
     pg.evaluate("window.__printed = 0; window.print = () => { window.__printed++; }; 0")
     out = []
     # ---- annotation sets
-    pg.goto(f"{srv.base}/compare?mode=sets&ref={nn1}:before&sets={nn1},{nn2}", referer=srv.base + "/experiments")
+    pg.goto(f"{srv.base}/compare?mode=sets&ref={nn1}&sets={corr},{nn2}", referer=srv.base + "/experiments")
     pg.wait_for_function("window.__nanotagCMP.event() && window.__nanotagCMP.event()[0]", timeout=60000)
     pg.evaluate("window.__printed = 0; window.print = () => { window.__printed++; }; 0")
     assert pg.locator("#c-pdf").is_visible()
@@ -193,7 +210,7 @@ def check_pdf(pg, srv, nn1, nn2, a, b, keep):
     box = pg.locator("#cmp-print")
     txt = box.inner_text()
     n = pg.evaluate("window.__nanotagCMP.sets().rows.length")
-    assert "Reference:" in txt and "(before QC edits)" in txt and "Differences per point and feature" in txt
+    assert "Reference:" in txt and "QC_corrected_nn1" in txt and "Differences per point and feature" in txt
     assert f"Events, largest difference first ({n})" in txt and box.locator(".cmp-prows tr[data-k]").count() == n
     assert box.locator("img.cmp-pimg").count() == 1 and pg.evaluate("document.querySelector('#cmp-print img.cmp-pimg').naturalWidth") == 2000
     assert box.locator("svg rect").count() > 20, "the histograms are in it"
@@ -241,7 +258,7 @@ def check_pdf(pg, srv, nn1, nn2, a, b, keep):
     return out
 
 
-def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium, keep=None):
+def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium, keep=None, corr=None):
     from playwright.sync_api import sync_playwright
     errors, missing = [], []
     with sync_playwright() as p:
@@ -261,7 +278,7 @@ def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium, keep=None):
         pg.click(f"#c-sets a[data-qc='{nn1}']")
         pg.wait_for_function("window.__nanotagCMP.event()", timeout=60000)
         d = pg.evaluate("window.__nanotagCMP.sets()")
-        assert d["ref"]["spec"] == f"{nn1}:before" and d["sets"][0]["spec"] == str(nn1)
+        assert d["ref"]["spec"] == str(nn1) and d["sets"][0]["spec"] == str(corr), "the set against its QC corrections"
         assert "not found" in pg.locator("#c-rows tr[data-k='0']").inner_text()
         time.sleep(0.5)
         drawn = """(() => { const c = document.getElementById('c-cv'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
@@ -271,7 +288,7 @@ def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium, keep=None):
         time.sleep(0.5)
         assert pg.evaluate(drawn) > 2000, "the event plot is drawn"
         assert pg.locator("#c-times").inner_text().count("O2") == 1
-        assert "?mode=sets" in pg.url and f"ref={nn1}%3Abefore" in pg.url
+        assert "?mode=sets" in pg.url and f"ref={nn1}&sets={corr}" in pg.url
         # an address with sets opens straight on them
         pg.goto(f"{srv.base}/compare?mode=sets&ref={nn1}&sets={nn2}", referer=srv.base + "/experiments")
         pg.wait_for_function("window.__nanotagCMP.event()", timeout=60000)
@@ -287,7 +304,7 @@ def check_browser(srv, exp, nn1, nn2, a, b, cell, chromium, keep=None):
             href = link.get_attribute("href")
             assert "mode=sets" in href and "cell=" in href, href
         try:
-            pdfs = check_pdf(pg, srv, nn1, nn2, a, b, keep)
+            pdfs = check_pdf(pg, srv, nn1, nn2, a, b, keep, corr)
         except Exception:
             print("browser errors:", errors)
             print("pdfSets:", pg.evaluate("window.__nanotagCMP.pdfSets().then(() => 'ok ' + window.__printed, e => String(e && e.stack || e))"))
@@ -312,9 +329,9 @@ def main():
         exp, recs, sid, n_total = B.build(srv, tmp)
         s = srv.session()
         nn1, nn2, hand, hexp = setup(srv, s, tmp, exp, sid)
-        check_sets(srv, s, exp, sid, nn1, nn2, hand, hexp)
+        corr = check_sets(srv, s, exp, sid, nn1, nn2, hand, hexp)
         a, b, cell = check_runs(srv, s, exp, nn1, nn2)
-        check_browser(srv, exp, nn1, nn2, a, b, cell, args.chromium, args.keep_pdf)
+        check_browser(srv, exp, nn1, nn2, a, b, cell, args.chromium, args.keep_pdf, corr)
         print("\nCOMPARE TEST PASSED")
     finally:
         srv.stop()

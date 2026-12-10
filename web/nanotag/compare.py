@@ -108,7 +108,23 @@ def _span(e):
 
 
 def match(ref, other):
-    """{ref event id: other event} for events of the same file whose windows (or O1..O3) overlap enough."""
+    """{ref event id: other event}: an event and its copy (a QC_corrected_ or cloned set, source_event_id)
+    first, then events of the same file whose windows (or O1..O3) overlap enough."""
+    out, used = {}, set()
+    ref_ids = {e["id"] for e in ref}
+    oth = {e["id"]: e for e in other}
+    for e in other:                         # the other event was copied from the reference event
+        src = e.get("source_event_id")
+        if src in ref_ids and src not in out and e["id"] not in used:
+            out[src] = e
+            used.add(e["id"])
+    for e in ref:                           # the reference event was copied from the other one
+        src = e.get("source_event_id")
+        if e["id"] not in out and src in oth and src not in used:
+            out[e["id"]] = oth[src]
+            used.add(src)
+    ref = [e for e in ref if e["id"] not in out]
+    other = [e for e in other if e["id"] not in used]
     by_file = {}
     for e in other:
         sp = _span(e)
@@ -119,7 +135,6 @@ def match(ref, other):
         sp = _span(e)
         if sp:
             ref_by_file.setdefault(e["file_key"], []).append((e, sp))
-    out = {}
     for fk, rl in ref_by_file.items():
         ol = by_file.get(fk)
         if not ol:
@@ -131,7 +146,7 @@ def match(ref, other):
         iou = np.where(union > 0, inter / np.where(union > 0, union, 1), 0)
         ii, jj = np.nonzero(iou >= MIN_IOU)
         order = np.argsort(-iou[ii, jj], kind="stable")
-        used_r, used_o = set(), set()
+        used_r, used_o = set(), set()   # noqa: F841  (one to one within the file)
         for k in order:
             i, j = int(ii[k]), int(jj[k])
             if i in used_r or j in used_o:

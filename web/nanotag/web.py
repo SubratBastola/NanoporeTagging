@@ -472,6 +472,18 @@ def _register_routes(app):
                                WHERE s.experiment_id=? AND e.deleted=0 GROUP BY e.set_id, e.recording_id""", (exp_id,))
         set_name = {s_["id"]: s_["name"] for s_ in sets}
         from . import algorithms as AL
+        by_id = {s_["id"]: s_ for s_ in sets}
+        for s_ in sets:                     # QC corrections and clones (0.1.28)
+            src = jload(s_.get("source_json"), {}) or {}
+            s_["qc_of_name"] = s_["corrected_name"] = s_["cloned_from_name"] = None
+            if s_.get("qc_of_set_id") is not None:
+                o = by_id.get(s_["qc_of_set_id"])
+                s_["qc_of_name"] = o["name"] if o else (src.get("qc_of_name") or "a deleted set") + (" (deleted)" if not o else "")
+            elif src.get("cloned_from_name"):
+                s_["cloned_from_name"] = by_id[src["cloned_from"]]["name"] if src.get("cloned_from") in by_id else src["cloned_from_name"]
+        for s_ in sets:
+            if s_.get("qc_of_set_id") in by_id:
+                by_id[s_["qc_of_set_id"]]["corrected_name"] = s_["name"]
         for s_ in sets:                     # which algorithm and checkpoint made an NN set
             src = jload(s_.get("source_json"), {}) or {}
             s_["algo"] = s_["algo_title"] = None
@@ -876,6 +888,19 @@ def _register_routes(app):
             flash(str(e), "error")
         return back()
 
+    @app.post("/sets/<int:set_id>/clone")
+    def set_clone(set_id):
+        """A copy that is a set of its own, with its own QC corrections later (corrections.clone_set)."""
+        from . import corrections as CO
+        s_ = get_set_or_404(set_id)
+        name = (request.form.get("name") or "").strip() or f"{s_['name']} clone"
+        try:
+            new_id = CO.clone_set(set_id, A.unique_set_name(s_["experiment_id"], name), current_user.username)
+            flash(f"Cloned '{s_['name']}' as '{A.get_set(new_id)['name']}'. It gets its own QC corrections.", "ok")
+        except ValueError as e:
+            flash(str(e), "error")
+        return back()
+
     @app.post("/sets/<int:set_id>/lock")
     @admin_required
     def set_lock(set_id):
@@ -1124,8 +1149,16 @@ def _register_routes(app):
                 sets.append({"id": x["id"], "name": x["name"], "exp_id": e["id"], "exp": e["name"], "n": x["n_events"],
                              "kind": x["kind"], "algo": (src.get("algorithm") or "NN1") if x["kind"] == "nn" else None})
         qcs = CMP.qc_sets([x["id"] for x in sets])
+        raw = {}
+        for e in exps:
+            for x in A.list_sets(e["id"]):
+                raw[x["id"]] = x
         for x in sets:
             x["qc"] = x["id"] in qcs
+            x["qc_of"] = raw[x["id"]].get("qc_of_set_id")
+        corr = {x["qc_of"]: x["id"] for x in sets if x["qc_of"]}
+        for x in sets:
+            x["corrected_id"] = corr.get(x["id"])
         ids = [e["id"] for e in exps]
         with db() as con:
             runs = rows(con, f"SELECT id, name, experiment_id, final_k, set_ids_json, created_at FROM cluster_runs "
@@ -1232,13 +1265,38 @@ def _register_routes(app):
         return e, s
 
     def _qc_run(run_id, set_id):
-        """The run behind a "Send to QC" link, if it clustered this set."""
+        """The run behind a "Send to QC" link, if it clustered this set (or the set this one corrects)."""
         if not run_id:
             return None
         run = _run_or_404(int(run_id))
-        if run["status"] != "done" or int(set_id) not in [int(x) for x in jload(run["set_ids_json"], [])]:
+        ids = [int(x) for x in jload(run["set_ids_json"], [])]
+        if run["status"] != "done":
             return None
-        return run
+        if int(set_id) in ids:
+            return run
+        s_ = A.get_set(int(set_id))
+        return run if s_ and (s_.get("qc_of_set_id") or 0) in ids else None
+
+    def _qc_act(event_id):
+        """(event, set, moved, error response) for a QC action: it goes to QC_corrected_<name> (corrections.py).
+        moved: the action went to the corrected set (made now); an error response when the page is out of
+        date because the corrected set already exists (nothing is changed; the page reopens there)."""
+        from . import corrections as CO
+        e, s = _qc_event(event_id, edit=True)
+        e2, s2, moved, conflict = CO.target(e, s, current_user.username)
+        if conflict:
+            return None, None, moved, (jsonify({"error": f"The QC corrections of {s['name']} are kept in "
+                                                         f"{moved['name']}. Opening it…", "moved": moved}), 409)
+        return e2, s2, moved, None
+
+    def _qc_version(d, e_clicked, e2, moved):
+        """The version to check: the page's version was of the event in the original set when the action
+        has just been moved to the new corrected set."""
+        if moved and moved.get("created"):
+            if d.get("version") is not None and int(d["version"]) != int(e_clicked["version"]):
+                raise A.ConflictError(f"This event was changed by {e_clicked['updated_by']} — reloaded the latest version.")
+            return e2["version"]
+        return d.get("version")
 
     @app.get("/experiments/<int:exp_id>/qc")
     def qc_page(exp_id):
@@ -1253,15 +1311,30 @@ def _register_routes(app):
         s = next((x for x in sets if x["id"] == sid), None)
         if s is None:
             abort(404)
+        from . import corrections as CO
+        corr = None if CO.is_corrected(s) else CO.corrected_of(sid)
+        view_orig = request.args.get("orig") == "1"
+        if corr is not None and not view_orig:       # QC works on the set's QC_corrected_ set
+            args = request.args.to_dict()
+            args["set"] = corr["id"]
+            return redirect(url_for("qc_page", exp_id=exp_id, **args))
+        orig = CO.original_of(s)
         run_id = request.args.get("run", type=int)
         run = _qc_run(run_id, sid) if run_id else None
         with db() as con:
             runs = rows(con, "SELECT id, name, final_k, set_ids_json FROM cluster_runs WHERE experiment_id=? "
                              "AND status='done' ORDER BY id DESC", (exp_id,))
-        runs = [r for r in runs if sid in [int(x) for x in jload(r["set_ids_json"], [])]]
+        runs = [r for r in runs if {sid, s.get("qc_of_set_id") or 0} & {int(x) for x in jload(r["set_ids_json"], [])}]
         boot = {"exp": {"id": exp_id, "name": exp["name"]}, "set": {"id": sid, "name": s["name"]},
                 "sets": [{"id": x["id"], "name": x["name"], "n": x["n_events"]} for x in sets],
-                "can_edit": auth.can_edit_set(current_user, s),
+                "can_edit": auth.can_edit_set(current_user, s) and not (view_orig and corr is not None),
+                "qc": {"corrected_of": {"id": orig["id"], "name": orig["name"]} if orig else
+                       ({"id": None, "name": (jload(s.get("source_json"), {}) or {}).get("qc_of_name") or "a deleted set"}
+                        if CO.is_corrected(s) else None),
+                       "corrected": {"id": corr["id"], "name": corr["name"]} if corr is not None else None,
+                       "will_be": None if CO.is_corrected(s) or corr is not None else CO.PREFIX + s["name"],
+                       "view_orig": view_orig},
+                "open": request.args.get("open", type=int),
                 "run": {"id": run["id"], "name": run["name"]} if run else None,
                 "k": request.args.get("k", type=int) if run else None,
                 "cluster": request.args.get("cluster", type=int) if run else None,
@@ -1362,50 +1435,64 @@ def _register_routes(app):
 
     @app.post("/api/qc/events/<int:event_id>/save")
     def api_qc_save(event_id):
-        e, s = _qc_event(event_id, edit=True)
+        clicked = A.get_event(event_id)
+        e, s, moved, err = _qc_act(event_id)
+        if err:
+            return err
         d = _qc_body()
         try:
-            ev, changed = QC.save(e, d.get("times") or {}, d.get("version"), current_user.username, s["formula"])
+            ev, changed = QC.save(e, d.get("times") or {}, _qc_version(d, clicked, e, moved), current_user.username,
+                                  s["formula"])
         except A.ConflictError as ex:
-            return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(event_id), s["formula"])}), 409
-        return jsonify({"event": ev, "changed": changed})
+            return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(e["id"]), s["formula"]),
+                            "moved": moved}), 409
+        return jsonify({"event": ev, "changed": changed, "moved": moved})
 
     @app.post("/api/qc/events/<int:event_id>/revert")
     def api_qc_revert(event_id):
         """Put the event back as it was when it was opened in the editor (a new edit in the history)."""
-        e, s = _qc_event(event_id, edit=True)
+        clicked = A.get_event(event_id)
+        e, s, moved, err = _qc_act(event_id)
+        if err:
+            return err
+        eid = e["id"]
         d = _qc_body()
         allowed = set(QC.MOVABLE) | {v for f in QC.OPT_VAL.values() for v in f} | set(QC.ELEC_VAL.values())
         fields = {k: v for k, v in (d.get("fields") or {}).items() if k in allowed and e.get(k) != v}
         try:
             if fields:
-                A.update_event(event_id, fields, d.get("version"), current_user.username, action="qc")
+                A.update_event(eid, fields, _qc_version(d, clicked, e, moved), current_user.username, action="qc")
         except A.ConflictError as ex:
-            return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(event_id), s["formula"])}), 409
+            return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(eid), s["formula"]), "moved": moved}), 409
         st = d.get("state") or {}
         if "suppressed" in st:
-            A.set_suppressed([event_id], bool(st["suppressed"]), current_user.username, st.get("suppress_reason"))
+            A.set_suppressed([eid], bool(st["suppressed"]), current_user.username, st.get("suppress_reason"))
         if "marked" in st:
-            A.set_marked([event_id], bool(st["marked"]), current_user.username, st.get("mark_note"))
-        return jsonify({"event": QC.event_detail(A.get_event(event_id), s["formula"])})
+            A.set_marked([eid], bool(st["marked"]), current_user.username, st.get("mark_note"))
+        return jsonify({"event": QC.event_detail(A.get_event(eid), s["formula"]), "moved": moved})
 
     @app.post("/api/qc/events/<int:event_id>/state")
     def api_qc_state(event_id):
-        e, s = _qc_event(event_id, edit=True)
+        e, s, moved, err = _qc_act(event_id)
+        if err:
+            return err
+        eid = e["id"]
         d = _qc_body()
         if "suppressed" in d:
-            A.set_suppressed([event_id], bool(d["suppressed"]), current_user.username, (d.get("reason") or "")[:200])
+            A.set_suppressed([eid], bool(d["suppressed"]), current_user.username, (d.get("reason") or "")[:200])
         if "marked" in d:
-            A.set_marked([event_id], bool(d["marked"]), current_user.username, (d.get("note") or "")[:500])
+            A.set_marked([eid], bool(d["marked"]), current_user.username, (d.get("note") or "")[:500])
         if d.get("reviewed"):
-            A.set_reviewed(event_id, current_user.username)
-        return jsonify({"event": QC.event_detail(A.get_event(event_id), s["formula"])})
+            A.set_reviewed(eid, current_user.username)
+        return jsonify({"event": QC.event_detail(A.get_event(eid), s["formula"]), "moved": moved})
 
     @app.post("/api/qc/events/<int:event_id>/delete")
     def api_qc_delete(event_id):
-        e, s = _qc_event(event_id, edit=True)
-        n = A.delete_events([event_id], current_user.username)
-        return jsonify({"deleted": n})
+        e, s, moved, err = _qc_act(event_id)
+        if err:
+            return err
+        n = A.delete_events([e["id"]], current_user.username)
+        return jsonify({"deleted": n, "moved": moved})
 
     def _run_or_404(run_id):
         with db() as con:

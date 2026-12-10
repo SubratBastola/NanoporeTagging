@@ -141,7 +141,10 @@
           <form method="post" action="{{ url_for('set_rename', set_id=s.id) }}" class="row">
             <input type="text" name="name" value="{{ s.name }}"><button>Rename</button></form></details></td>
       <td>{{ s.kind }}<div class="muted small">{{ 'NN formulas' if s.formula == 'nn' else 'Tagger formulas' }}</div>
-        {% if s.algo %}<div class="small" title="{{ s.algo_title }}">{{ s.algo }}</div>{% endif %}</td>
+        {% if s.algo %}<div class="small" title="{{ s.algo_title }}">{{ s.algo }}</div>{% endif %}
+        {% if s.qc_of_name %}<div class="small" style="color:#1e3a5f">QC corrections of <b>{{ s.qc_of_name }}</b></div>{% endif %}
+        {% if s.corrected_name %}<div class="small muted">its QC corrections: {{ s.corrected_name }}</div>{% endif %}
+        {% if s.cloned_from_name %}<div class="small muted">clone of {{ s.cloned_from_name }}</div>{% endif %}</td>
       <td><b>{{ s.n_events }}</b>
         {% if s.per_rec %}<details class="small"><summary>{{ s.per_rec|length }} of {{ recs|length }} recordings</summary>
           <table style="white-space:nowrap;border-collapse:collapse">{% for r in recs %}<tr>
@@ -167,6 +170,9 @@
       <td class="row">
         <a class="btn small" href="?nn_set={{ s.id }}#nn">🧠 NN</a>
         <a class="btn small" href="?cluster_set={{ s.id }}#clustering">📊 Cluster</a>
+        <details class="small"><summary title="A copy that is a set of its own: it gets its own QC corrections, so two people can check the same events independently">⧉ Clone</summary>
+          <form method="post" action="{{ url_for('set_clone', set_id=s.id) }}" class="row">
+            <input type="text" name="name" value="{{ s.name }} clone" required><button>Clone</button></form></details>
         {% if current_user.is_admin %}
         <form method="post" action="{{ url_for('set_lock', set_id=s.id) }}">
           <input type="hidden" name="locked" value="{{ 0 if s.locked else 1 }}">

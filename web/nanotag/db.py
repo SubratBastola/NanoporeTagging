@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from .config import cfg
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS users (
@@ -295,11 +295,42 @@ def migrate(con=None):
                     con.execute(f"ALTER TABLE models ADD COLUMN {name} TEXT")
             classify_models(con)
             con.execute("PRAGMA user_version=7")
-        # future migrations: if v < 8: ...
-        return con.execute("PRAGMA user_version").fetchone()[0]
+        if v < 8:
+            # v8: QC corrections in their own set (corrections.py). annotation_sets.qc_of_set_id: the set a
+            # QC_corrected_ set corrects (one per set: unique); events.source_event_id: the event it was copied
+            # or cloned from. Older releases ignore both.
+            cols = {r[1] for r in con.execute("PRAGMA table_info(annotation_sets)")}
+            if "qc_of_set_id" not in cols:
+                con.execute("ALTER TABLE annotation_sets ADD COLUMN qc_of_set_id INTEGER")
+            cols = {r[1] for r in con.execute("PRAGMA table_info(events)")}
+            if "source_event_id" not in cols:
+                con.execute("ALTER TABLE events ADD COLUMN source_event_id INTEGER")
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_sets_qc_of ON annotation_sets(qc_of_set_id) "
+                        "WHERE qc_of_set_id IS NOT NULL")
+            con.execute("CREATE INDEX IF NOT EXISTS ix_events_source ON events(source_event_id)")
+            con.execute("PRAGMA user_version=8")
+        # future migrations: if v < 9: ...
+        v_now = con.execute("PRAGMA user_version").fetchone()[0]
+        if own and v_now >= 8:
+            _qc_split_once(con)
+        return v_now
     finally:
         if own:
             con.close()
+
+
+def _qc_split_once(con):
+    """Once per database, after schema 8: split the NN sets QC changed in place (corrections.split_existing).
+    The first process to claim it does it; the report is kept in site_meta 'qc_split'."""
+    if con.execute("INSERT OR IGNORE INTO site_meta(key, value) VALUES ('qc_split', 'running')").rowcount != 1:
+        return
+    from .corrections import split_existing
+    try:
+        rep = split_existing(log=lambda m: print(m, flush=True))
+        con.execute("UPDATE site_meta SET value=? WHERE key='qc_split'", (jdump({"at": time.time(), "sets": rep}),))
+    except Exception as e:      # noqa: BLE001  (logged and kept; `nanotag-admin qc-split` can run it again)
+        print(f"QC corrections split failed: {e}", flush=True)
+        con.execute("UPDATE site_meta SET value=? WHERE key='qc_split'", (jdump({"at": time.time(), "error": str(e)}),))
 
 
 def classify_models(con):

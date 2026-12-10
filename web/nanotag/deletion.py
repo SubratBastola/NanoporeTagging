@@ -95,6 +95,8 @@ def delete_set(set_id):
     with db() as con, tx(con):
         con.execute("DELETE FROM event_history WHERE set_id=?", (set_id,))
         con.execute("DELETE FROM annotation_sets WHERE id=?", (set_id,))
+        # its QC_corrected_ set stays a corrected set, linked to nothing (0.1.28)
+        con.execute("UPDATE annotation_sets SET qc_of_set_id=? WHERE qc_of_set_id=?", (-int(set_id), int(set_id)))
 
 
 def runs_using_set(set_id):

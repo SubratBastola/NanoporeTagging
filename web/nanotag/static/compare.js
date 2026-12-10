@@ -57,7 +57,7 @@
     });
     order.forEach(function (s) {
       if (expId && s.exp_id !== expId && !$('c-all').checked) return;
-      var meta = (s.algo ? s.algo + ' · ' : '') + s.n + ' events';
+      var meta = (s.algo ? s.algo + ' · ' : '') + s.n + ' events' + (s.qc_of ? ' · QC corrections' : '');
       out.push({spec: String(s.id), label: s.name + ' — ' + meta, group: s.exp, s: s});
       if (s.qc) out.push({spec: s.id + ':before', label: s.name + ' (before QC edits)', group: s.exp, s: s});
     });
@@ -74,14 +74,15 @@
     if (cur && es.some(function (e) { return e.spec === cur; })) $('c-ref').value = cur;
     $('c-sets').innerHTML = gl.map(function (g) {
       return '<div class="g">' + esc(g) + '</div>' + groups[g].map(function (e) {
-        var qcb = !e.spec.endsWith(':before') && e.s.qc ?
-          '<a href="#" class="qcb" data-qc="' + e.s.id + '" title="Compare this set before its QC edits with the set now">What changed in QC</a>' : '';
+        var qcb = e.spec.endsWith(':before') ? '' : e.s.corrected_id ?
+          '<a href="#" class="qcb" data-qc="' + e.s.id + '" data-corr="' + e.s.corrected_id + '" title="Compare this set with its QC corrections">What changed in QC</a>' :
+          e.s.qc ? '<a href="#" class="qcb" data-qc="' + e.s.id + '" title="Compare this set before its QC edits with the set now">What changed in QC</a>' : '';
         return '<label><input type="checkbox" value="' + e.spec + '"' + (checked.indexOf(e.spec) >= 0 ? ' checked' : '') + '> ' +
           esc(e.label) + '</label>' + (qcb ? '<div style="margin:-2px 0 2px 22px">' + qcb + '</div>' : '');
       }).join('');
     }).join('') || '<span class="muted2">No annotation sets.</span>';
     Array.prototype.forEach.call(document.querySelectorAll('#c-sets a[data-qc]'), function (a) {
-      a.onclick = function (ev) { ev.preventDefault(); whatChanged(+a.dataset.qc); };
+      a.onclick = function (ev) { ev.preventDefault(); whatChanged(+a.dataset.qc, a.dataset.corr ? +a.dataset.corr : null); };
     });
     Array.prototype.forEach.call(document.querySelectorAll('#c-sets input'), function (c) {
       c.onchange = function () { if (selected().length > 6) { c.checked = false; } };
@@ -90,9 +91,11 @@
   function selected() {
     return Array.prototype.map.call(document.querySelectorAll('#c-sets input:checked'), function (c) { return c.value; });
   }
-  function whatChanged(sid) {
-    $('c-ref').value = sid + ':before';
-    Array.prototype.forEach.call(document.querySelectorAll('#c-sets input'), function (c) { c.checked = c.value === String(sid); });
+  function whatChanged(sid, corr) {
+    // with a QC_corrected_ set: the set against its corrections; else the set before its QC edits against now
+    $('c-ref').value = corr ? String(sid) : sid + ':before';
+    var want = String(corr || sid);
+    Array.prototype.forEach.call(document.querySelectorAll('#c-sets input'), function (c) { c.checked = c.value === want; });
     runSets();
   }
   (function initSetControls() {

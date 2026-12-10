@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import auth
 from .config import cfg
-from .db import connect, db, migrate, now, one
+from .db import connect, db, jload, migrate, now, one
 
 DEFAULT_ADMIN_PASSWORD = "admin2025!!"
 
@@ -45,6 +45,24 @@ def _pw(args, confirm=True):
     if confirm and p1 != getpass.getpass("Repeat password: "):
         sys.exit("Passwords do not match.")
     return p1
+
+
+def cmd_qc_split(args):
+    from .corrections import split_existing
+    migrate()
+    with db() as con:
+        r = one(con, "SELECT value FROM site_meta WHERE key='qc_split'")
+    rep = jload(r["value"], {}) if r and r["value"] not in (None, "running") else {}
+    if rep.get("error"):
+        print(f"The split on update failed: {rep['error']}")
+    for x in rep.get("sets") or []:
+        print(f"split {time.strftime('%Y-%m-%d %H:%M', time.localtime(rep['at']))}: '{x['set']}' -> '{x['corrected']}' "
+              f"({x['events_restored']} put back, {x['events_undeleted']} undeleted, {x['events_removed']} removed)")
+    if r is not None and not rep.get("sets") and not rep.get("error"):
+        print("The update found no set changed in place by QC.")
+    if args.run:
+        done = split_existing()
+        print(f"{len(done)} set(s) split now." if done else "No NN set is changed in place without a QC_corrected_ set.")
 
 
 def cmd_init(args):
@@ -292,6 +310,9 @@ def main(argv=None):
                    help="use the bundled copies of in-place ABFs even if the same path exists here")
     p.set_defaults(fn=cmd_import_site)
     sp.add_parser("site-summary").set_defaults(fn=cmd_site_summary)
+    p = sp.add_parser("qc-split", help="QC corrections in their own sets: show what the 0.1.28 update split; "
+                                       "--run splits NN sets still changed in place")
+    p.add_argument("--run", action="store_true"); p.set_defaults(fn=cmd_qc_split)
     p = sp.add_parser("import-folder"); p.add_argument("dir")
     p.add_argument("--mode", choices=["inplace", "copy", "link", "move"], default="inplace")
     p.add_argument("--all", action="store_true", help="also ABFs without an event file (e.g. baseline)")

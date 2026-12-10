@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.27.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.28.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.27.tar.gz
-cd nanotag-0.1.27
+tar xzf nanotag-0.1.28.tar.gz
+cd nanotag-0.1.28
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -224,6 +224,9 @@ An annotation set is a named collection of events across all recordings of the e
 - You can import the legacy CSV/XLSX files: Tagger event files, window lists, or NN `__predicted.xlsx`.
   Rows are matched to recordings by `file_name`, and unmatched rows are reported.
 - You can create empty sets or copies of existing sets.
+- **⧉ Clone** (on each set's row) makes a copy that is a set of its own: same kind, formulas and
+  algorithm label, "clone of …" under its kind. It gets its own QC corrections (below), so two people
+  can check the same events independently and Compare can put their corrections side by side.
 - **Tagger** has the same five modes and O1–O3 / R1–R3 / E1–E4 labels as the desktop tool.
   - Every channel can be shown (checkboxes).
   - Wide views are min/max envelopes that preserve spikes; zoomed-in views show the exact 10 kHz
@@ -306,6 +309,30 @@ delete the ones they uploaded; an admin picks each algorithm's default. From the
 Wrong landmarks give wrong features, and clustering then sorts on them, which can produce clusters
 that aren't real. **🔍 Quality control** (in the experiment's sidebar, and next to each annotation set)
 checks every event of a set before you cluster. It opens on the newest NN set.
+
+**QC corrections go to their own set.** Quality control never changes the set it checks. The first QC
+action on a set (a moved point, Suppress, Mark, Delete, Confirm, or an event counted as reviewed)
+copies the set to **QC_corrected_*name*** and is applied there, and the page reopens on that set with
+the same event open. From then on everyone who checks the set works on the same QC_corrected_ set:
+Quality control on the set opens it, with a note at the top and a link to view the set itself
+read-only. So you can cluster the original and the corrected set separately and compare them
+(⚖ Compare → What changed in QC). Each corrected event remembers the event it came from, so Compare
+and the run comparison pair them exactly. QC on a QC_corrected_ set changes it directly. A page that
+was still showing the set when someone else started its corrections is told so and reopens on them;
+nothing is applied twice. Renaming a set renames its QC_corrected_ set along; deleting a set leaves its
+corrections as they are (marked "(deleted)"). The corrected set is a copy made at the first QC action:
+later changes to the set itself (in the Tagger) don't reach it. A "Send to QC" from a run of the set
+opens its corrections, ordered by that run.
+
+**Sets checked before 0.1.28** were changed in place. The update to 0.1.28 splits each NN set that QC
+or the Tagger changed: QC_corrected_*name* gets the set as it was (with the history of those changes,
+so "modified by" still works there) and the set goes back to the algorithm's output (moved points put
+back, deleted events back, events added later removed, QC state cleared; a `qc-split` entry in its
+history). It runs once; `sudo nanotag-admin qc-split` shows what it did, `--run` splits again any NN
+set still changed in place. Clustering runs made from a set after it was corrected in place still
+point at that set: their reports and files are unchanged, but View in Tagger and Send to QC on such a
+run now show the algorithm's landmarks. Cluster the QC_corrected_ set again for runs on the corrected
+events.
 
 - **The album** shows every event as a small picture of its three channels with its landmarks.
   - The suspicious ones come first, each with the reason under it.
@@ -474,10 +501,11 @@ or clustering runs. It changes nothing.
 
 **Annotation sets.** Pick a **reference** (for example the hand-tagged set) and up to six sets to compare
 with it (NN1, NN2, other checkpoints, other people's tags). Sets from other experiments can be listed
-too ("list sets of other experiments too"). A set with QC edits also appears as **"(before QC edits)"**:
-the set with every point and value put back where it was before its first QC edit and the events
-deleted after QC started brought back. **What changed in QC** under such a set compares it before its
-QC edits with the set now: what the contractor moved, by how much, and what he deleted.
+too ("list sets of other experiments too"). **What changed in QC** under a set that has QC corrections
+compares the set with its QC_corrected_ set: what the checkers moved, by how much, and what they
+deleted. A set with QC edits of its own (a QC_corrected_ set, or a set edited in place before 0.1.28)
+also appears as **"(before QC edits)"**: the set with every point and value put back where it was
+before its first QC edit and the events deleted after QC started brought back.
 
 - Events are matched to the reference events of the same ABF file (by file name, so a set in another
   experiment works) by the overlap of their windows, or of O1–O3 when an event has no window: at least
@@ -567,6 +595,7 @@ All users can see and edit everything. An admin can:
 | Export everything (move server) | Admin page → **📦 Export data and configuration**, or `sudo nanotag-admin export-site [--with-zarr] [--with-abf]` |
 | Import from another server | `sudo ./deploy/migrate-from.sh you@oldserver [--with-abf]` or `sudo ./deploy/migrate-from.sh bundle.tar` |
 | Self-check | `sudo nanotag-admin check` |
+| QC corrections split (0.1.28) | `sudo nanotag-admin qc-split` (what the update split) · `--run` (split NN sets still changed in place) |
 | Tagger problems | `sudo journalctl -u nanotag-web --since "1 hour ago" \| grep -E "browser\|tagger:"` — the Tagger page sends its browser errors to this log, and a page that keeps reloading itself is reported there |
 | Logs | `journalctl -u nanotag-web -f` · `journalctl -u nanotag-worker -f` |
 | Restart | `sudo systemctl restart nanotag-web nanotag-worker` |

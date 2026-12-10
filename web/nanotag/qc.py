@@ -229,8 +229,16 @@ def event_list(set_id, run=None, k=None):
     with db() as con:
         recs = {r["id"]: r for r in rows(con, "SELECT id, file_name, condition FROM recordings WHERE experiment_id=?",
                                          (s["experiment_id"],))}
-    dist = cluster_distances(run, k, set_id) if run is not None else {}
     events = A.list_events(set_id)
+    dist = {}
+    if run is not None:
+        ids = {int(x) for x in jload(run["set_ids_json"], [])}
+        if int(set_id) in ids:
+            dist = cluster_distances(run, k, set_id)
+        else:       # a QC_corrected_ set, the run clustered its original: by the event each was copied from
+            s = A.get_set(set_id)
+            d0 = cluster_distances(run, k, int(s.get("qc_of_set_id") or 0))
+            dist = {e["id"]: d0[e["source_event_id"]] for e in events if e.get("source_event_id") in d0}
     mods = qc_mods(events, set_id)
     out = []
     for e in events:

@@ -76,10 +76,23 @@
     if (body !== undefined) { o.method = 'POST'; o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
     return fetch(url, o).then(function (r) {
       return r.json().then(function (d) {
+        // QC actions go to QC_corrected_<name> (0.1.28): when an action has just made it, or this page shows
+        // a set whose corrected set already exists, reopen QC there (on the same event)
+        if (d && d.moved && body !== undefined) { reopenMoved(d.moved, r.ok, d.error); return new Promise(function () {}); }
         if (!r.ok) { var e = new Error(d.error || ('HTTP ' + r.status)); e.data = d; e.status = r.status; throw e; }
         return d;
       });
     });
+  }
+  function reopenMoved(m, applied, err) {
+    var t = applied ? 'Saved to ' + m.name + ' (the QC corrections of this set; the set itself stays as it is). Opening it…'
+                    : (err || 'Opening ' + m.name + '…');
+    try { msg(t); } catch (e) {}
+    var p = $('qc-prog'); if (p) p.textContent = t;
+    var q = {set: m.set_id, open: m.event_id, show: F.show};
+    if (B.run) { q.run = B.run.id; if (B.k) q.k = B.k; }
+    if (ED) ED.dirty = false;
+    setTimeout(function () { window.location.replace(U.page + '?' + qs(q)); }, applied ? 700 : 1400);
   }
   function qs(o) { return Object.keys(o).filter(function (k) { return o[k] != null && o[k] !== ''; })
     .map(function (k) { return k + '=' + encodeURIComponent(o[k]); }).join('&'); }
@@ -182,6 +195,12 @@
     SHOWN = 0; focusIdx = 0;
     more();
     progress();
+    if (B.open) {                    // reopened on an event (after an action moved to the corrected set)
+      var i = VIEW.findIndex(function (e) { return e.id === B.open; });
+      if (i < 0) { F.show = 'all'; $('qc-show').value = 'all'; VIEW = LIST.filter(passes); i = VIEW.findIndex(function (e) { return e.id === B.open; }); }
+      B.open = null;
+      if (i >= 0) openEditor(i);
+    }
   }
   function progress() {
     var n = LIST.length, rev = 0, red = 0, warn = 0, sup = 0, mk = 0, mod = 0, rq = 0;
@@ -194,8 +213,20 @@
       (VIEW.length !== n ? ' · showing ' + VIEW.length : '') +
       (RUN ? ' · ordered by distance from the cluster median in <i>' + esc(RUN.name) + '</i> at K = ' + RUN.k +
              ' (<a href="' + esc(RUN.report) + '" target="_blank">report</a>)' : '') +
-      (CAN ? '' : ' · <b>read-only</b> (locked set)');
+      (CAN ? '' : ' · <b>read-only</b>' + (B.qc && B.qc.view_orig ? '' : ' (locked set)'));
   }
+  (function corrNote() {             // which set QC works on (0.1.28)
+    var q = B.qc, el = $('qc-corr');
+    if (!q || !el) return;
+    var link = function (id, txt, orig) { return '<a href="' + U.page + '?' + qs({set: id, orig: orig ? 1 : null}) + '">' + esc(txt) + '</a>'; };
+    if (q.view_orig && q.corrected) el.innerHTML = 'You are looking at <b>' + esc(B.set.name) + '</b> as it is, read-only. Its QC corrections are in ' +
+      link(q.corrected.id, q.corrected.name) + '.';
+    else if (q.corrected_of) el.innerHTML = 'The QC corrections of <b>' + esc(q.corrected_of.name) + '</b>, shared by everyone who checks it. ' +
+      (q.corrected_of.id ? esc(q.corrected_of.name) + ' itself stays as it was (' + link(q.corrected_of.id, 'view it', true) + ').' : '');
+    else if (q.will_be) el.innerHTML = 'Your first change here (a moved point, suppress, mark, delete, confirm or reviewed) starts <b>' +
+      esc(q.will_be) + '</b>, a copy of this set that holds its QC corrections; <b>' + esc(B.set.name) + '</b> stays as it is.';
+    el.style.display = el.innerHTML ? '' : 'none';
+  })();
   function more() {
     var g = $('qc-grid'), end = Math.min(VIEW.length, SHOWN + CHUNK);
     for (var i = SHOWN; i < end; i++) g.appendChild(card(VIEW[i], i));

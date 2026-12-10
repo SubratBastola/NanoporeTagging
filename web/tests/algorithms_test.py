@@ -113,7 +113,7 @@ c.execute("INSERT INTO models(name, path, sha256, is_default, uploaded_by, creat
           "('best_opt_strict', '{v / 'best_opt_strict.pt'}', 'a', 1, 'x', 1), ('best_opt_strict2', '{v / 'best_opt_strict2.pt'}', 'b', 0, 'x', 2)")
 c.execute('PRAGMA user_version=6'); c.commit()
 print(migrate(c), [tuple(r) for r in c.execute('SELECT name, algorithm, is_default, filename FROM models ORDER BY id')])""")
-    assert out == ("7 [('best_opt_strict', 'NN1', 1, 'best_opt_strict.pt'), "
+    assert out == ("8 [('best_opt_strict', 'NN1', 1, 'best_opt_strict.pt'), "
                    "('best_opt_strict2', 'NN2', 1, 'best_opt_strict2.pt')]"), out
     print("  checkpoints: NN1 / NN2 told apart from the file (any name, .pt or .pth), junk refused (CLI and web, not kept); "
           "users upload and delete their own, only admins set defaults (one per algorithm); schema 7 migration classifies them")
@@ -201,10 +201,15 @@ with db() as con:
     r = ok(s.post(f"{api}/events/{e1}/save", json={"times": {"event_end": d["times"]["event_end"] + 0.002},
                                                     "version": d["version"]}), "save").json()
     assert r["changed"] and r["event"]["review_required"] == 0 and not any(f["level"] == "review" for f in r["event"]["flags"])
+    # (0.1.28: the save went to the set's QC corrections; NN2's own set keeps the mark)
+    corr = r["moved"]["set_id"]
+    assert r["moved"]["created"] and r["moved"]["name"].startswith("QC_corrected_NN2 · ")
+    assert ok(s.get(f"{api}/events/{e1}"), "orig").json()["event"]["review_required"] == 1
+    e2 = int(srv.py(f"from nanotag import corrections as CO; print(CO.mapped_event({corr}, {e2})['id'])"))
     d = ok(s.get(f"{api}/events/{e2}"), "event").json()["event"]
     r = ok(s.post(f"{api}/events/{e2}/save", json={"times": d["times"], "version": d["version"]}), "confirm").json()
     assert r["changed"] and r["event"]["review_required"] == 0 and r["event"]["qc"] is None, "Confirm moves nothing"
-    hist = srv.py(f"from nanotag import annotations as A; print([h['action'] for h in A.history({nn2}) if h['event_id'] == {e2}])")
+    hist = srv.py(f"from nanotag import annotations as A; print([h['action'] for h in A.history({corr}) if h['event_id'] == {e2}])")
     assert "confirm" in hist, hist
     print(f"  review_required: QC lists {n_rr} after the red flags; clustering leaves them out ({a['n_events']} events) "
           f"unless ticked ({b['n_events']}), and logs it; a QC save or Confirm clears it (history: confirm)")
@@ -245,6 +250,7 @@ def check_browser(srv, exp, nn2, chromium):
         assert pg.locator("#qe-save").text_content() == "Save" and pg.locator("#qe-save").is_disabled()
         pg.keyboard.press("Escape")
         assert pg.evaluate("document.querySelectorAll('.qc-card.review').length") == n - 1
+        assert "The QC corrections of" in pg.locator("#qc-corr").inner_text(), "QC opened the corrected set"
         assert not errors, "browser errors:\n" + "\n".join(errors)
         b.close()
     print("  [browser] NN form shows each algorithm's checkpoints with its default; QC: Show review required, Confirm (Enter)")
