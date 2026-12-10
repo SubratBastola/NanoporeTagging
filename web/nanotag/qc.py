@@ -10,8 +10,8 @@ Flags (QC_RULES):
   red      entry spike (E1/E2) in the second half of the event's window
            exit spike (E3/E4) in the first half of the window
   warning  landmarks out of order (O1 > O2 > O3 or E1 > E2 > E3 > E4)
-           a landmark outside the window
            not fully tagged (window only, or some points missing)
+(A landmark outside the window is not a flag: windows are often drawn tight.)
 With a clustering run ("Send to QC" from a report) each event also gets its distance from its cluster's
 median (the mean difference of its feature ranks from the cluster's median ranks, 0..1): after the red
 and warning flags, the events farthest from their cluster median come first.
@@ -36,7 +36,7 @@ ELEC_VAL = {"entry_base_t": "entry_base", "entry_peak_t": "entry_peak", "exit_pe
             "exit_base_t": "exit_base"}
 MOVABLE = [f for _, f in POINTS + WINDOW]
 QC_RULES = ("red: entry spike in the second half of the window; exit spike in the first half. "
-            "warning: landmarks out of order; a landmark outside the window; not fully tagged.")
+            "warning: landmarks out of order; not fully tagged.")
 
 
 def _num(v):
@@ -74,16 +74,29 @@ def flags(e):
         bad = [f"{got[i + 1][0]} before {got[i][0]}" for i in range(len(got) - 1) if got[i + 1][1] < got[i][1]]
         if bad:
             out.append(("warn", "out of order: " + ", ".join(bad)))
-    if has_win:
-        pad = 1e-9
-        outside = [lab for lab, _ in POINTS if t[lab] is not None and not (a - pad <= t[lab] <= b + pad)]
-        if outside:
-            out.append(("warn", "outside the window: " + ", ".join(outside)))
     n = sum(1 for v in t.values() if v is not None)
     if n == 0:
         out.append(("warn", "not tagged (window only)"))
     elif n < len(POINTS):
         out.append(("warn", f"partly tagged ({n} of {len(POINTS)} points)"))
+    return out
+
+
+def run_suspicious(runs):
+    """{run id: (events with a flag, events with a red flag)} among the events each run clustered, as they
+    are now (deleted events left out). For the Reports page."""
+    ids = [int(r["id"]) for r in runs]
+    out = {i: (0, 0) for i in ids}
+    if not ids:
+        return out
+    with db() as con:
+        evs = rows(con, f"SELECT l.run_id AS _run, e.* FROM cluster_labels l JOIN events e ON e.id = l.event_id "
+                        f"WHERE l.run_id IN ({','.join('?' * len(ids))}) AND e.deleted = 0", ids)
+    for e in evs:
+        fl = flags(e)
+        if fl:
+            n, red = out[e["_run"]]
+            out[e["_run"]] = (n + 1, red + (1 if any(lv == "red" for lv, _ in fl) else 0))
     return out
 
 
@@ -196,7 +209,8 @@ def trace(e, t0=None, t1=None, points=1600, compact=False):
             q = np.where(fin, np.round((y - lo_) / ((hi_ - lo_) or 1.0) * 999), -1).astype(int)
             tr.update(x0=float(x[0]) if len(x) else t0, x1=float(x[-1]) if len(x) else t1, lo=lo_, hi=hi_, q=q.tolist())
         else:
-            tr.update(t=[round(float(v), 6) for v in x], y=[float(v) if f else None for v, f in zip(y, fin)])
+            tr.update(t=[round(float(v), 6) for v in x],          # 6 significant digits: half the bytes
+                      y=[float(f"{v:.6g}") if f else None for v, f in zip(y, fin)])
         out.append(tr)
     return {"t0": t0, "t1": t1, "channels": out}
 

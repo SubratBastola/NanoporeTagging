@@ -5,18 +5,19 @@
 <p class="muted small">Every HTML cluster report, newest first, with the experiment it belongs to.</p>
 <div class="card">
   <table class="t">
-    <tr><th>Report</th><th>Experiment</th><th>Final K</th><th>Events</th><th>Created</th><th>Creator</th></tr>
+    <tr><th>Report</th><th>Experiment</th><th>Final K</th><th>Events</th><th title="Events of the run that quality control flags now (red flags: entry spike in the second half of the window, exit spike in the first half; warnings: landmarks out of order, not fully tagged). Click to check them.">Suspicious</th><th>Created</th><th>Creator</th></tr>
     {% for r in runs %}
     <tr>
       <td><a href="{{ url_for('cluster_report', run_id=r.id) }}" target="_blank"><b>📈 {{ r.name }}</b></a></td>
       <td><a href="{{ url_for('experiment', exp_id=r.experiment_id) }}#clustering">{{ r.experiment }}</a></td>
       <td>{{ r.final_k or '' }}</td>
       <td>{{ r.n_events or '' }}</td>
+      <td>{% if r.suspicious %}<a href="{{ r.qc_url }}" target="_blank" title="Open quality control on this run's flagged events">{{ r.suspicious }}</a>{% if r.suspicious_red %} <span class="small" style="color:#b91c1c">({{ r.suspicious_red }} red)</span>{% endif %}{% elif r.n_events %}<span class="muted">0</span>{% endif %}</td>
       <td class="small">{{ fmt_ts(r.created_at) }}</td>
       <td class="small">{{ r.created_by }}</td>
     </tr>
     {% else %}
-    <tr><td colspan="6" class="muted">No reports yet — a report appears here when a clustering run finishes.</td></tr>
+    <tr><td colspan="7" class="muted">No reports yet — a report appears here when a clustering run finishes.</td></tr>
     {% endfor %}
   </table>
 </div>

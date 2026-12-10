@@ -7,7 +7,13 @@
   var U = B.urls || {};
   var CAN = !!B.can_edit;
   var LIST = [], VIEW = [], RUN = null, THUMBS = {}, SHOWN = 0, CHUNK = 120, focusIdx = 0;
-  var F = {show: 'all', file: '', cluster: ''};
+  var F = {show: B.show || 'all', file: '', cluster: ''};
+  // album picture sizes (width, height); the choice is remembered by the browser
+  var SIZES = [[170, 110], [230, 150], [320, 205], [440, 280], [600, 380]], SZ = 1, THUMB_PTS = 400;
+  try {
+    var sv = window.localStorage.getItem('nanotag-qc-size');
+    if (sv !== null && +sv >= 0 && +sv < SIZES.length) SZ = +sv;
+  } catch (e) {}
   var LAB = {event_start: 'O1', event_plateau: 'O2', event_end: 'O3', entry_base_t: 'E1', entry_peak_t: 'E2',
              exit_peak_t: 'E3', exit_base_t: 'E4', window_start: 'W', window_end: 'W'};
   var OPTF = ['event_start', 'event_plateau', 'event_end'], ELF = ['entry_base_t', 'entry_peak_t', 'exit_peak_t', 'exit_base_t'];
@@ -51,14 +57,40 @@
       ['warn', 'warnings'], ['unreviewed', 'not reviewed'], ['reviewed', 'reviewed'], ['suppressed', 'suppressed'],
       ['marked', 'marked']].map(function (o) { return '<option value="' + o[0] + '">' + o[1] + '</option>'; }).join('') + '</select></label>';
     h += '<label>File <select id="qc-file"><option value="">all files</option></select></label>';
+    h += '<span class="qc-size" title="Picture size (keys - and + while no event is open)">Pictures ' +
+      '<button id="qc-smaller" type="button" aria-label="smaller pictures">−</button>' +
+      '<span id="qc-szl"></span><button id="qc-larger" type="button" aria-label="larger pictures">+</button></span>';
     h += '<button id="qc-resort" type="button" title="Sort again by the current flags (after fixing events)">↻ Re-sort</button>';
     b.innerHTML = h;
     $('qc-set').onchange = function () { go({set: this.value}); };
     $('qc-run').onchange = function () { go({set: B.set.id, run: this.value || null}); };
+    $('qc-show').value = F.show;
+    if ($('qc-show').value !== F.show) { F.show = 'all'; $('qc-show').value = 'all'; }
     $('qc-show').onchange = function () { F.show = this.value; apply(); };
     $('qc-file').onchange = function () { F.file = this.value; apply(); };
     $('qc-cl').onchange = function () { F.cluster = this.value; apply(); };
     $('qc-resort').onclick = function () { load(); };
+    $('qc-smaller').onclick = function () { setSize(SZ - 1); };
+    $('qc-larger').onclick = function () { setSize(SZ + 1); };
+    setSize(SZ, true);
+  }
+  function setSize(k, first) {
+    SZ = Math.max(0, Math.min(SIZES.length - 1, k));
+    try { window.localStorage.setItem('nanotag-qc-size', String(SZ)); } catch (e) {}
+    var W = SIZES[SZ][0], H = SIZES[SZ][1];
+    $('qc-szl').textContent = ['XS', 'S', 'M', 'L', 'XL'][SZ];
+    $('qc-smaller').disabled = SZ === 0; $('qc-larger').disabled = SZ === SIZES.length - 1;
+    $('qc-grid').style.gridTemplateColumns = 'repeat(auto-fill,minmax(' + (W + 14) + 'px,1fr))';
+    if (first) return;
+    Array.prototype.forEach.call(document.querySelectorAll('.qc-card canvas'), function (cv) {
+      var id = cv.parentNode.dataset.id;
+      sizeCanvas(cv);
+      if (THUMBS[id]) drawThumb(cv, THUMBS[id]);
+    });
+    observe();
+  }
+  function sizeCanvas(cv) {
+    cv.style.width = SIZES[SZ][0] + 'px'; cv.style.height = SIZES[SZ][1] + 'px';
   }
   function go(p) { window.location.href = U.page + '?' + qs(p); }
 
@@ -139,12 +171,13 @@
     var cl = RUN && e.cluster != null ? '<span class="qc-dot" style="background:' + RUN.colors[e.cluster] + '"></span>' +
       esc(RUN.display[e.cluster].split('\n')[0]) + (e.dist != null ? ' · ' + fmt(e.dist) : '') + ' · ' : '';
     c.innerHTML = '<div class="h">' + cl + 'event ' + esc(e.event_no) + ' · ' + esc(e.file) + '</div>' +
-      '<canvas width="230" height="150"></canvas>' +
+      '<canvas></canvas>' +
       '<div class="f ' + (fl ? fl.level : '') + '" title="' + esc(e.flags.map(function (f) { return f.text; }).join('; ')) + '">' +
       (fl ? esc(fl.text) + (e.flags.length > 1 ? ' (+' + (e.flags.length - 1) + ')' : '') : 'no flags') + '</div>' +
       '<div class="qc-badges">' + (e.suppressed ? '<span class="qc-b sup">suppressed</span>' : '') +
       (e.marked ? '<span class="qc-b mark" title="' + esc(e.mark_note || '') + '">marked</span>' : '') +
       (e.reviewed ? '<span class="qc-b rev">✓</span>' : '') + '</div>';
+    sizeCanvas(c.querySelector('canvas'));
     if (THUMBS[e.id]) drawThumb(c.querySelector('canvas'), THUMBS[e.id]);
   }
   var io = null, want = {}, wantT = null;
@@ -164,6 +197,7 @@
     var h = window.innerHeight + 400;
     Array.prototype.forEach.call(document.querySelectorAll('.qc-card:not([data-o])'), function (c) {
       c.dataset.o = 1;
+      if (THUMBS[c.dataset.id]) return;
       var r = c.getBoundingClientRect();
       if (r.top < h && r.bottom > -400 && !THUMBS[c.dataset.id]) {
         want[c.dataset.id] = 1;                 // on screen now: no need to wait for the observer
@@ -177,7 +211,7 @@
     var ids = Object.keys(want).slice(0, 40);
     ids.forEach(function (id) { delete want[id]; });
     if (!ids.length) return;
-    api(U.thumbs + '?ids=' + ids.join(',')).then(function (d) {
+    api(U.thumbs + '?pts=' + THUMB_PTS + '&ids=' + ids.join(',')).then(function (d) {
       Object.keys(d).forEach(function (id) {
         THUMBS[id] = d[id];
         var c = document.querySelector('.qc-card[data-id="' + id + '"] canvas');
@@ -195,7 +229,7 @@
     return {t: t, y: y};
   }
   function drawThumb(cv, d) {
-    var ctx = cv.getContext('2d'), W = 230, H = 150, r = window.devicePixelRatio || 1;
+    var ctx = cv.getContext('2d'), W = SIZES[SZ][0], H = SIZES[SZ][1], r = window.devicePixelRatio || 1;
     cv.width = W * r; cv.height = H * r; ctx.setTransform(r, 0, 0, r, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
     if (!d || !d.trace) { ctx.fillStyle = '#9ca3af'; ctx.font = '11px sans-serif'; ctx.fillText('no signal', 8, 20); return; }
@@ -235,6 +269,41 @@
 
   // ---------------------------------------------------------------- the quick editor
   var ED = null;        // {i, e (detail), snap, times, tr, range, dirty, saved, sel, drag, armed, busy}
+  // the editor's data of the events around the open one, fetched ahead so Previous / Next are instant
+  var CACHE = {}, INFL = {}, NEAR = 10, FAR = 40, MAXC = 400;
+  function cached(id) { return CACHE[id]; }
+  function prefetch(i) {
+    var want = [];
+    for (var d = 1; d <= FAR; d++) {
+      [i + d, i - d].forEach(function (j) {
+        var e = VIEW[j];
+        if (e && !CACHE[e.id] && !INFL[e.id]) want.push({id: e.id, d: d});
+      });
+    }
+    var near = want.filter(function (w) { return w.d <= NEAR; }), far = want.filter(function (w) { return w.d > NEAR; });
+    batch(near.map(function (w) { return w.id; })).then(function () {
+      if (ED && ED.i === i) batch(far.map(function (w) { return w.id; }));    // then, quietly, further out
+    });
+    trim(i);
+  }
+  function batch(ids) {
+    var groups = [];
+    for (var k = 0; k < ids.length; k += 10) groups.push(ids.slice(k, k + 10));
+    return Promise.all(groups.map(function (g) {
+      g.forEach(function (id) { INFL[id] = 1; });
+      return api(U.details + '?ids=' + g.join(',')).then(function (d) {
+        Object.keys(d).forEach(function (id) { CACHE[id] = d[id]; });
+      }, function () {}).then(function () { g.forEach(function (id) { delete INFL[id]; }); });
+    }));
+  }
+  function trim(i) {
+    var keys = Object.keys(CACHE);
+    if (keys.length <= MAXC) return;
+    var pos = {};
+    VIEW.forEach(function (e, j) { pos[e.id] = j; });
+    keys.sort(function (a, b) { return Math.abs((pos[b] != null ? pos[b] : 1e9) - i) - Math.abs((pos[a] != null ? pos[a] : 1e9) - i); });
+    keys.slice(0, keys.length - MAXC).forEach(function (k) { delete CACHE[k]; });
+  }
   function edHtml() {
     var box = $('qc-ed');
     box.innerHTML = '<div class="qc-ebox" role="dialog" aria-label="Quick editor">' +
@@ -245,15 +314,15 @@
       '<input class="qc-note" id="qe-note" placeholder="note for Mark (what needs fixing)" maxlength="500">' +
       '<div class="qc-keys"><b>Mouse:</b> drag a point (O1–O3, E1–E4) or a window edge; drag elsewhere to pan; wheel to zoom; ' +
       'double-click to see the whole event again.<br><b>Keys:</b> <kbd>1</kbd>–<kbd>7</kbd> pick O1…E4, <kbd>8</kbd>/<kbd>9</kbd> window start/end, ' +
-      '<kbd>←</kbd><kbd>→</kbd> move it (<kbd>Shift</kbd> ×10), <kbd>Enter</kbd> save, <kbd>N</kbd> next, <kbd>P</kbd> previous, <kbd>Z</kbd> revert, ' +
+      '<kbd>,</kbd><kbd>.</kbd> move it (<kbd>Shift</kbd> ×10), <kbd>Enter</kbd> save, <kbd>→</kbd> or <kbd>N</kbd> next, <kbd>←</kbd> or <kbd>P</kbd> previous, <kbd>Z</kbd> revert, ' +
       '<kbd>S</kbd> suppress / un-suppress, <kbd>M</kbd> mark, <kbd>Del</kbd> delete (twice), <kbd>T</kbd> open in Tagger, <kbd>Esc</kbd> close.</div>' +
       '</div></div>' +
       '<div class="qc-msg" id="qe-msg"></div>' +
       '<div class="qc-ebtns">' +
-      '<button id="qe-prev" title="Previous event (P); saves first">◀ Previous</button>' +
+      '<button id="qe-prev" title="Previous event (← or P); saves first">◀ Previous</button>' +
       '<button id="qe-save" title="Save the moved points (Enter)">Save</button>' +
       '<button id="qe-revert" title="Back to how this event was when you opened it (Z)">Revert</button>' +
-      '<button id="qe-next" title="Next event (N); saves first">Next ▶</button>' +
+      '<button id="qe-next" title="Next event (→ or N); saves first">Next ▶</button>' +
       '<label class="small" title="Previous and Next save your changes first"><input type="checkbox" id="qe-autosave" checked> save on Previous / Next</label>' +
       '<span class="sp"></span>' +
       '<button id="qe-sup" title="Leave this event out of clustering, or put it back (S)">Suppress</button>' +
@@ -306,8 +375,10 @@
     $('qe-cl').innerHTML = RUN && e0.cluster != null ? '<span class="qc-dot" style="background:' + RUN.colors[e0.cluster] + '"></span>' +
       esc(RUN.display[e0.cluster].replace('\n', ' ')) + (e0.dist != null ? ' · distance from its median ' + fmt(e0.dist) : '') : '';
     msg('Loading…');
-    api(U.event + e0.id).then(function (d) {
+    var hit = cached(e0.id);
+    (hit ? Promise.resolve(hit) : api(U.event + e0.id).then(function (d) { CACHE[e0.id] = d; return d; })).then(function (d) {
       if (!ED || ED.i !== i) return;
+      d = {event: d.event, tagger: d.tagger, trace: d.trace ? Object.assign({}, d.trace) : null};   // the editor zooms its own copy
       ED = {i: i, e: d.event, snap: JSON.parse(JSON.stringify(d.event)), times: Object.assign({}, d.event.times),
             tr: d.trace, full: d.trace, fullRange: d.trace ? [d.trace.t0, d.trace.t1] : null, range: null, dirty: false, saved: false, sel: null, drag: null, armed: false,
             meas: d.event.derived, flags: d.event.flags, tagger: d.tagger};
@@ -315,8 +386,12 @@
       $('qe-note').value = d.event.mark_note || '';
       msg(d.trace ? '' : 'The signal of this event cannot be shown (recording not ready).', !d.trace);
       side(); buttons(); draw();
+      prefetch(i);
     }, function (e) { msg('Could not load the event: ' + e.message, true); });
+    if (hit) return;
+    prefetch(i);
   }
+  function remember(ev) { if (CACHE[ev.id]) CACHE[ev.id].event = ev; }
   function side() {
     var fl = ED.flags || [];
     $('qe-flags').innerHTML = fl.length ? fl.map(function (f) { return '<div class="qc-flag ' + f.level + '">' + esc(f.text) + '</div>'; }).join('')
@@ -335,6 +410,7 @@
     ['qe-save', 'qe-revert', 'qe-sup', 'qe-mark', 'qe-del'].forEach(function (id) { $(id).disabled = ro; });
     if (!ED || !ED.e) return;
     $('qe-save').classList.toggle('dirty', !!ED.dirty);
+    $('qe-save').disabled = ro || !ED.dirty;
     $('qe-sup').textContent = ED.e.suppressed ? 'Un-suppress' : 'Suppress';
     $('qe-mark').textContent = ED.e.marked ? 'Unmark' : 'Mark';
     $('qe-del').textContent = ED.armed ? 'Click again to delete' : 'Delete';
@@ -531,11 +607,12 @@
       if (!ED || ED.e.id !== id) return true;
       ED.e = d.event; ED.times = Object.assign({}, d.event.times); ED.meas = d.event.derived; ED.flags = d.event.flags;
       ED.dirty = false; ED.saved = ED.saved || d.changed;
-      updateItem(d.event); side(); buttons(); draw();
+      remember(d.event); updateItem(d.event); side(); buttons(); draw();
       msg(d.changed ? 'Saved.' + (ED.snap.suppressed && !d.event.suppressed ? ' Editing put the event back into clustering (un-suppressed).' : '') : 'Nothing changed.');
       return true;
     }, function (e) {
       msg('Not saved: ' + e.message, true);
+      if (e.data && e.data.event) remember(e.data.event);
       if (e.data && e.data.event && ED && ED.e.id === id) { ED.e = e.data.event; ED.times = Object.assign({}, e.data.event.times); ED.dirty = false; side(); buttons(); draw(); }
       return false;
     });
@@ -549,7 +626,7 @@
     (ED.dirty && auto ? save() : Promise.resolve(true)).then(function (ok) {
       if (!ok || !ED) return;
       var id = ED.e && ED.e.id;
-      if (id && CAN) api(U.event + id + '/state', {reviewed: true}).then(function (d) { updateItem(d.event); }, function () {});
+      if (id && CAN) api(U.event + id + '/state', {reviewed: true}).then(function (d) { remember(d.event); updateItem(d.event); }, function () {});
       loadEvent(j);
     });
   }
@@ -569,7 +646,7 @@
       if (!ED || ED.e.id !== id) return;
       ED.e = d.event; ED.times = Object.assign({}, d.event.times); ED.meas = d.event.derived; ED.flags = d.event.flags;
       ED.dirty = false; ED.saved = false; $('qe-note').value = d.event.mark_note || '';
-      updateItem(d.event); side(); buttons(); draw(); msg('Back to how it was when you opened it (saved).');
+      remember(d.event); updateItem(d.event); side(); buttons(); draw(); msg('Back to how it was when you opened it (saved).');
     }, function (e) { msg('Revert failed: ' + e.message, true); });
   }
   function state(body, done) {
@@ -578,6 +655,7 @@
       if (!ED || ED.e.id !== id) return;
       ED.e = Object.assign(ED.e, {suppressed: d.event.suppressed, suppress_reason: d.event.suppress_reason,
                                    marked: d.event.marked, mark_note: d.event.mark_note, reviewed: d.event.reviewed});
+      if (!ED.dirty) remember(d.event);
       updateItem(Object.assign({}, d.event, {times: ED.dirty ? ED.times : d.event.times}));
       side(); buttons(); msg(done);
     }, function (e) { msg(e.message, true); });
@@ -599,6 +677,7 @@
     var id = ED.e.id, i = ED.i;
     api(U.event + id + '/delete', {}).then(function () {
       LIST = LIST.filter(function (x) { return x.id !== id; });
+      delete CACHE[id];
       VIEW.splice(i, 1);
       var c = document.querySelector('.qc-card[data-id="' + id + '"]');
       if (c) c.remove();
@@ -611,7 +690,14 @@
     }, function (e) { msg('Not deleted: ' + e.message, true); });
   }
   document.addEventListener('keydown', function (ev) {
-    if (!ED || !$('qc-ed').classList.contains('on')) return;
+    var open = ED && $('qc-ed') && $('qc-ed').classList.contains('on');
+    if (!open) {
+      var tag = ev.target && ev.target.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (ev.key === '+' || ev.key === '=') { setSize(SZ + 1); ev.preventDefault(); }
+      else if (ev.key === '-' || ev.key === '_') { setSize(SZ - 1); ev.preventDefault(); }
+      return;
+    }
     if (ev.target && (ev.target.id === 'qe-note' || ev.target.tagName === 'SELECT')) {
       if (ev.key === 'Escape') ev.target.blur();
       return;
@@ -620,8 +706,10 @@
     if (k >= '1' && k <= '7') { ED.sel = KEYF[+k - 1]; draw(); }
     else if (k === '8') { ED.sel = 'window_start'; draw(); }
     else if (k === '9') { ED.sel = 'window_end'; draw(); }
-    else if (k === 'ArrowLeft') keyMove(-1, ev.shiftKey);
-    else if (k === 'ArrowRight') keyMove(1, ev.shiftKey);
+    else if (k === 'ArrowLeft') step(-1);
+    else if (k === 'ArrowRight') step(1);
+    else if (ev.code === 'Comma') keyMove(-1, ev.shiftKey);
+    else if (ev.code === 'Period') keyMove(1, ev.shiftKey);
     else if (k === 'Enter') save();
     else if (k === 'n' || k === 'N') step(1);
     else if (k === 'p' || k === 'P') step(-1);

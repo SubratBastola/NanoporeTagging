@@ -96,7 +96,7 @@ def check_server(srv, s, exp, nn):
     fl = [t for _, t in QC.flags(e0)]
     assert "exit spike in the first half of the window" in fl and any("E3 before E2" in t for t in fl), fl
     assert QC.flags(dict(e0, exit_peak_t=0.78)) == [], QC.flags(dict(e0, exit_peak_t=0.78))
-    assert any("outside the window" in t for _, t in QC.flags(dict(e0, event_end=1.2, exit_peak_t=0.78)))
+    assert QC.flags(dict(e0, event_end=1.2, exit_peak_t=0.78)) == [], "a landmark outside the window is not a flag"
     # a stale version is refused (someone else changed it)
     assert s.post(f"{api}/events/{bad[0]}/save", json={"times": {"entry_base_t": 1.0}, "version": 1}).status_code == 409
     # preview changes nothing
@@ -180,13 +180,23 @@ print(json.dumps([c['id'] for c in T.table_columns(T.table_rows(ctx, e))]))"""))
     assert u.post(f"{api}/events/{bad[1]}/save", json={"times": {}, "version": 1}).status_code == 403
     assert ok(u.get(f"{api}/sets/{nn}/events"), "read-only list").json()["can_edit"] is False
     srv.py(f"from nanotag import annotations as A; A.set_locked({nn}, False)")
+    # ---- the Reports page: suspicious events per run, linking to QC on them
+    page = ok(s.get(f"{base}/reports"), "reports").text
+    m = re.search(r'<a href="([^"]*/qc\?[^"]*)"[^>]*>(\d+)</a> <span class="small"[^>]*>\((\d+) red\)', page)
+    assert m, "Suspicious column"
+    url = m.group(1).replace("&amp;", "&")
+    assert f"run={rid}" in url and "show=flagged" in url and int(m.group(3)) == 2, (url, m.group(2), m.group(3))
+    qb = json.loads(re.search(r"window\.NANOTAG_QC = (\{.*?\});</script>",
+                              ok(s.get(base + url, headers={"Referer": base + "/reports"}), "qc from reports").text)
+                    .group(1).replace("<\\/", "</"))
+    assert qb["show"] == "flagged" and qb["run"]["id"] == rid, qb
     # ---- delete
     ok(s.post(f"{api}/events/{bad[2]}/delete", json={}), "delete")
     assert s.get(f"{api}/events/{bad[2]}").status_code == 404
-    print(f"  QC: {n} events, the 3 broken ones first with red flags; exit-spike, order and outside-window rules; "
+    print(f"  QC: {n} events, the 3 broken ones first with red flags; exit-spike and order rules (outside the window is not a flag); "
           "stale saves refused; preview saves nothing; suppress / mark / review; editing un-suppresses; revert; "
           "Tagger column and hatched bands; clustering leaves suppressed events out; Send to QC orders by "
-          "distance from the cluster median; not in the customer HTML; delete")
+          "distance from the cluster median; not in the customer HTML; Reports page counts suspicious events per run; delete")
     return run, bad
 
 
@@ -211,6 +221,16 @@ def check_browser(srv, exp, nn, run, bad, chromium):
         pg.wait_for_function("""(() => { const c = document.querySelector('.qc-card canvas'),
             d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
             let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 150) n++; return n > 200; })()""", timeout=20000)
+        # picture size: - / + buttons and keys, remembered
+        w0 = pg.evaluate("document.querySelector('.qc-card canvas').getBoundingClientRect().width")
+        pg.click("#qc-larger"); pg.click("#qc-larger")
+        w1 = pg.evaluate("document.querySelector('.qc-card canvas').getBoundingClientRect().width")
+        pg.keyboard.press("-")
+        w2 = pg.evaluate("document.querySelector('.qc-card canvas').getBoundingClientRect().width")
+        assert w1 > w0 * 1.6 and w0 < w2 < w1, (w0, w1, w2)
+        stored = pg.evaluate("localStorage.getItem('nanotag-qc-size')")
+        assert stored == "2", stored
+        pg.click("#qc-smaller")
         # the album's filter
         pg.select_option("#qc-show", "red")
         pg.wait_for_function("document.querySelectorAll('.qc-card').length === 2", timeout=10000)
@@ -229,17 +249,33 @@ def check_browser(srv, exp, nn, run, bad, chromium):
             pg.mouse.move(x0, yk); pg.mouse.down(); pg.mouse.move((x0 + x1) / 2, yk, steps=4)
             pg.mouse.move(x1, yk, steps=4); pg.mouse.up()
         pg.wait_for_function("document.getElementById('qe-save').classList.contains('dirty')", timeout=5000)
+        assert not pg.locator("#qe-save").is_disabled()
         pg.wait_for_function("!/second half/.test(document.getElementById('qe-flags').textContent)", timeout=5000)
         moved = pg.evaluate("window.__nanotagQC.state()")
         assert moved["times"]["entry_peak_t"] < (t["window_start"] + t["window_end"]) / 2, moved["times"]
+        # the events around this one are fetched ahead: Next needs no request for its event
+        pg.wait_for_function("document.querySelectorAll('.qc-card').length > 0", timeout=5000)
+        time.sleep(2.0)
+        reqs = []
+        pg.on("request", lambda rq: reqs.append(rq.url) if "/api/qc/events/" in rq.url and rq.method == "GET" else None)
         # Next saves and counts the event as reviewed
         pg.click("#qe-next")
         pg.wait_for_function(f"window.__nanotagQC.state() && window.__nanotagQC.state().i === 1", timeout=15000)
         pg.wait_for_function(f"document.querySelector('.qc-card[data-id=\"{st['id']}\"] .qc-b.rev')", timeout=10000)
         assert "red" not in (pg.locator(f".qc-card[data-id='{st['id']}']").get_attribute("class") or "")
-        # keyboard: pick O1 (1), move it (Shift+Left), save (Enter), then revert (Z)
+        assert not reqs, f"Next fetched its event again: {reqs}"
+        assert pg.locator("#qe-save").is_disabled(), "Save is greyed out while there is nothing to save"
+        # arrow keys: → next, ← previous
+        pg.keyboard.press("ArrowRight")
+        pg.wait_for_function("window.__nanotagQC.state() && window.__nanotagQC.state().i === 2", timeout=10000)
+        pg.keyboard.press("ArrowLeft")
+        pg.wait_for_function("window.__nanotagQC.state() && window.__nanotagQC.state().i === 1", timeout=10000)
+        assert not reqs, f"arrows fetched events again: {reqs}"
+        # keyboard: pick O1 (1), move it (Shift+,), save (Enter), then revert (Z)
         st2 = pg.evaluate("window.__nanotagQC.state()")
-        pg.keyboard.press("1"); pg.keyboard.press("Shift+ArrowLeft"); pg.keyboard.press("Enter")
+        pg.keyboard.press("1"); pg.keyboard.press("Shift+Comma")
+        assert pg.evaluate("window.__nanotagQC.state().dirty")
+        pg.keyboard.press("Enter")
         pg.wait_for_function("/Saved/.test(document.getElementById('qe-msg').textContent)", timeout=10000)
         assert pg.evaluate("window.__nanotagQC.state().times.event_start") < st2["times"]["event_start"]
         pg.keyboard.press("z")
@@ -266,7 +302,8 @@ def check_browser(srv, exp, nn, run, bad, chromium):
         pg.wait_for_function(f"document.querySelectorAll('.qc-card').length === {n_marked}", timeout=10000)
         assert "reviewed" in pg.locator("#qc-prog").inner_text()
         print("  [browser] QC album (flagged first, filter), editor: mouse drag clears the red flag, Next saves and "
-              "marks reviewed, keys 1 / Shift+← / Enter / Z, Suppress / S, Mark with a note, Previous, Esc")
+              "marks reviewed, events around it fetched ahead (Next and arrows make no request), Save greyed out when "
+              "saved, keys 1 / Shift+, / Enter / Z / ← →, Suppress / S, Mark with a note, Previous, Esc; picture size")
 
         # Send to QC from the report (Cluster median properties)
         pg.goto(f"{srv.base}/cluster/{run['id']}/report", referer=srv.base + "/experiments")

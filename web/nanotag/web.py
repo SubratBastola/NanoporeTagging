@@ -408,8 +408,13 @@ def _register_routes(app):
         with db() as con:
             runs = [r for r in rows(con, "SELECT * FROM cluster_runs WHERE status='done' ORDER BY created_at DESC, id DESC")
                     if r["experiment_id"] in exps]
+        sus = QC.run_suspicious(runs)
         for r in runs:
             r["experiment"] = exps[r["experiment_id"]]["name"]
+            r["suspicious"], r["suspicious_red"] = sus.get(r["id"], (0, 0))
+            sets = jload(r["set_ids_json"], []) or [None]
+            r["qc_url"] = (url_for("qc_page", exp_id=r["experiment_id"], set=sets[0], run=r["id"], k=r["final_k"],
+                                   show="flagged") if sets[0] else None)
         return render_template("reports.html", runs=runs)
 
     @app.post("/experiments/new")
@@ -1086,10 +1091,12 @@ def _register_routes(app):
                 "run": {"id": run["id"], "name": run["name"]} if run else None,
                 "k": request.args.get("k", type=int) if run else None,
                 "cluster": request.args.get("cluster", type=int) if run else None,
+                "show": request.args.get("show") or "all",
                 "runs": [{"id": r["id"], "name": r["name"], "k": r["final_k"]} for r in runs],
                 "rules": QC.QC_RULES,
                 "urls": {"events": url_for("api_qc_events", set_id=sid), "thumbs": url_for("api_qc_thumbs", set_id=sid),
-                         "event": url_for("api_qc_event", event_id=0)[:-1], "page": url_for("qc_page", exp_id=exp_id)}}
+                         "event": url_for("api_qc_event", event_id=0)[:-1], "page": url_for("qc_page", exp_id=exp_id),
+                         "details": url_for("api_qc_details", set_id=sid)}}
         return render_template("qc.html", exp=exp, s=s, boot=json.dumps(boot).replace("</", "<\\/"))
 
     @app.get("/api/qc/sets/<int:set_id>/events")
@@ -1118,17 +1125,39 @@ def _register_routes(app):
     def api_qc_thumbs(set_id):
         get_set_or_404(set_id)
         ids = [int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()][:80]
+        pts = min(600, max(120, request.args.get("pts", 220, type=int)))
         out = {}
         for eid in ids:
             e = A.get_event(eid)
             if e is None or e["set_id"] != set_id or e["deleted"]:
                 continue
             try:
-                tr = QC.trace(e, points=220, compact=True)
+                tr = QC.trace(e, points=pts, compact=True)
             except Exception as ex:     # noqa: BLE001
                 app.logger.warning("QC thumb for event %s failed: %s", eid, ex)
                 tr = None
             out[str(eid)] = {"trace": tr, "times": {f: QC._num(e.get(f)) for f in QC.MOVABLE}}
+        return jsonify(out)
+
+    @app.get("/api/qc/sets/<int:set_id>/details")
+    def api_qc_details(set_id):
+        """The editor's data (event + signal) for up to 25 events at once: the QC page fetches the events
+        around the one open so that Previous / Next are instant."""
+        s = get_set_or_404(set_id)
+        ids = [int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()][:25]
+        pts = min(4000, max(400, request.args.get("pts", 1800, type=int)))
+        out = {}
+        for eid in ids:
+            e = A.get_event(eid)
+            if e is None or e["set_id"] != set_id or e["deleted"]:
+                continue
+            try:
+                tr = QC.trace(e, points=pts)
+            except Exception as ex:     # noqa: BLE001
+                app.logger.warning("QC trace for event %s failed: %s", eid, ex)
+                tr = None
+            out[str(eid)] = {"event": QC.event_detail(e, s["formula"]), "trace": tr,
+                             "tagger": f"/tagger/?rec={e['recording_id']}&set={e['set_id']}&ev={e['id']}"}
         return jsonify(out)
 
     @app.get("/api/qc/events/<int:event_id>")
