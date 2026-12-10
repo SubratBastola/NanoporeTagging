@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.33.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.34.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.33.tar.gz
-cd nanotag-0.1.33
+tar xzf nanotag-0.1.34.tar.gz
+cd nanotag-0.1.34
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -356,6 +356,11 @@ against the NN and Fix sets. What the table does show: jake moved O2 in 98 % of
 the events, to the highest point of the optical signal, and **Fix traps: O2 only** on an NN set gets
 that right far more often than the NN does. Fix's O1/O3 and E1/E4 are not yet a substitute for the NN.
 
+Since 0.1.34 Fix keeps O1 and O3 near the window's edges (Step 3b). On those 685 events the NN put O1 more
+than 300 ms from the window's start in 19 % of them and O3 more than 300 ms from its end in 15 %; jake
+did so in 7 % and 3 %. **Fix traps: O1–O3 from the window** on an NN set re-guesses them for every
+event, so it also moves the NN's good ones.
+
 ### Step 3b: Quality control
 
 Wrong landmarks give wrong features, and clustering then sorts on them, which can produce clusters
@@ -428,9 +433,13 @@ events.
     them, nothing is saved until then. The message under the plot says which points moved and how big
     the spikes are. The guesses are made on the signal the editor shows, by fixed rules (`nanotag/fixer.py`;
     no neural network):
-    - *Optical.* In the event's window plus a margin (0.3 s or a quarter of the window on each side, since a
-      trap often ends after its window), the largest rise followed by a fall: three flat levels (before,
-      trap, after) fitted to the smoothed signal, the trap above both. **O1** is where the rise leaves the
+    - *Optical.* Near the window's edges, never in the middle of the trap: the rise is looked for from
+      300 ms before the window's start to 300 ms after it (or 30 % of the window, if that is less), the
+      fall the same way around the window's end (0.1.34; a window is someone's guess, but a close one:
+      jake's O1 is within 300 ms of the window start in 93 % of his events and his O3 within 300 ms of
+      the end in 97 %). There, the largest rise followed by a fall: three flat levels (before, trap,
+      after) fitted to the smoothed signal, the trap above both (if none fits, the steepest rise and
+      fall in those ranges). **O1** is where the rise leaves the
       level before, **O3** where the fall has settled at the level after, and **O2** the highest point
       of the optical signal (5 ms running mean) between them. R1–R3 follow, as always.
     - *Fix O2* puts O2 at that highest point between O1 and O3 as they are now, and moves nothing else.

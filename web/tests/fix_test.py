@@ -1,4 +1,4 @@
-"""Fix (QC editor 0.1.31; O2 and E2/E3 rules and the Fix job 0.1.33): accuracy of the rule-based landmark
+"""Fix (QC editor 0.1.31; O2 and E2/E3 rules and the Fix job 0.1.33; O1/O3 near the window edges 0.1.34): accuracy of the rule-based landmark
 guesses on synthetic events, then the buttons in the QC editor and the Fix job on a whole set.
 
     python tests/fix_test.py [--n 300] [--seed 1] [--chromium PATH] [--no-browser] [--show]
@@ -10,7 +10,8 @@ level during the trap, and has an entry spike 5-140 ms after O1 and an exit spik
 the people checking the lab's events put E2 and E3, 0.1.33), of either sign; one in five has no entry spike,
 one in five no exit spike. O2 is the highest point of the optical signal between O1 and O3.
 Everything goes through the display's 8-pole 100 Hz Bessel filter. The event's window is drawn the way
-event CSVs draw them (often tight: the trap can end after the window). The test feeds fixer.guess the
+event CSVs draw them (often tight: the trap can end after the window), with O1 and O3 within 250 ms of
+its edges. The test feeds fixer.guess the
 window only (no landmarks) and checks every landmark against the truth (shifted by the filter's delay).
 
 Part 2 (with a server) runs Fix on a synthetic set whose landmarks were put in the wrong places: the
@@ -131,7 +132,7 @@ def make_event(rng):
     d_ = filter_delay()
     o2 = fixer.plateau(t, opt_f, FS, o1 + d_, o3 + d_) - d_
     a = o1 - rng.uniform(0.0, 0.25)
-    b = o3 - rng.uniform(-0.25, 0.35)
+    b = o3 - rng.uniform(-0.25, 0.25)        # O1 and O3 within 250 ms of the window's edges (0.1.34)
     b = max(b, a + 0.1)
     truth = {"event_start": o1, "event_plateau": o2, "event_end": o3, "fall_start": fall_start,
              "entry_peak_t": e2, "exit_peak_t": e3}
@@ -190,6 +191,23 @@ def accuracy(n, seed, show=False):
     return res, fails, order_bad, sp, sa
 
 
+def edge_check():
+    """A 1.6 s trap whose plateau drops most of the way back halfway (like 2026_10_14_0046 AC event 22):
+    O3 must be at the real fall near the window's end, within EDGE_S of it, not at the dip."""
+    rng = np.random.default_rng(7)
+    t = np.arange(int(4.0 * FS)) / FS
+    o1, dip, o3 = 1.2, 1.9, 2.8
+    opt = np.where((t >= o1) & (t < o3), 1.0, 0.0)
+    opt[(t >= dip) & (t < dip + 0.5)] = 0.25          # the plateau sags to a quarter of the step
+    elec = rng.normal(0, 1, len(t))
+    opt = lowpass(opt + rng.normal(0, 0.03, len(t)))
+    d = filter_delay()
+    g = fixer.guess(t, opt, lowpass(elec), FS, o1 - 0.1, o3 + 0.05, "all", {})["times"]
+    assert abs(g["event_start"] - o1 - d) < 0.03 and abs(g["event_end"] - o3 - d) < 0.05, g
+    assert abs(g["event_end"] - (o3 + 0.05)) <= fixer.EDGE_S and abs(g["event_start"] - (o1 - 0.1)) <= fixer.EDGE_S
+    print(f"  window edges: a trap with a deep dip halfway keeps O3 at its real end ({g['event_end'] - o3 - d:+.3f} s)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=300)
@@ -201,6 +219,7 @@ def main():
     a = ap.parse_args()
     global SHOT
     SHOT = a.shot
+    edge_check()
     res, fails, order_bad, sp, sa = accuracy(a.n, a.seed, a.show)
     assert fails == 0 and order_bad == 0
     # median and 90th percentile of the absolute error (ms). O3's tail settles inside the noise on slow
@@ -218,6 +237,7 @@ def main():
 
 
 PORT = 8177
+PAD = 0.1          # the server part's events start PAD after their window's start and end PAD before its end
 
 
 def browser(chromium):
@@ -231,14 +251,17 @@ def browser(chromium):
     try:
         exp, recs, sid, n = B.build(srv, tmp)
         s = srv.session()
-        # the synthetic events start 0.3 s after their window and end 0.3 s before its end (synthetic.py):
-        # put every landmark in the wrong place, like the NN's bad guess (O1/O2 on the fall, E1/E2 mid-trap)
+        # the synthetic events start 0.3 s after their window and end 0.3 s before its end (synthetic.py); real
+        # windows are drawn closer (O1 and O3 a median of about 60 ms inside), so bring them to 0.1 s (PAD).
+        # Then put every landmark in the wrong place, like the NN's bad guess (O1/O2 on the fall, E1/E2
+        # mid-trap)
         srv.py(f"""
 from nanotag.db import db
 with db() as con:
-    con.execute("UPDATE events SET event_start=window_end-0.32, event_plateau=window_end-0.31, event_end=window_end-0.05, "
+    con.execute("UPDATE events SET window_start=window_start+0.2, window_end=window_end-0.2 WHERE set_id={sid}")
+    con.execute("UPDATE events SET event_start=window_end-0.12, event_plateau=window_end-0.11, event_end=window_end-0.02, "
                 "entry_base_t=(window_start+window_end)/2, entry_peak_t=(window_start+window_end)/2+0.01, "
-                "exit_peak_t=window_end-0.31, exit_base_t=window_end-0.05 WHERE set_id={sid}")
+                "exit_peak_t=window_end-0.11, exit_base_t=window_end-0.02 WHERE set_id={sid}")
 """)
         def events():
             return json.loads(srv.py(f"""
@@ -251,7 +274,7 @@ with db() as con:
         d = filter_delay()
         good = 0
         for e in evs:
-            st, en = e["window_start"] + 0.3, e["window_end"] - 0.3
+            st, en = e["window_start"] + PAD, e["window_end"] - PAD
             v0 = e["version"]
             r = s.post(f"{srv.base}/api/qc/events/{e['id']}/fix", json={"part": "all", "times": {}})
             assert r.status_code == 200, r.text
@@ -303,7 +326,7 @@ with db() as con:
             st0 = pg.evaluate("window.__nanotagQC.state()")
             t0 = st0["times"]
             ev = next(e for e in evs if e["id"] == st0["id"])
-            start, end = ev["window_start"] + 0.3, ev["window_end"] - 0.3
+            start, end = ev["window_start"] + PAD, ev["window_end"] - PAD
             # F: Fix all moves every point, as if dragged; Save lights up
             pg.keyboard.press("f")
             pg.wait_for_function("/Fix all: moved/.test(document.getElementById('qe-msg').textContent)", timeout=15000)
@@ -388,7 +411,7 @@ with db() as con:
 print(json.dumps({{"sets": out, "orig": orig}}))
 """).strip().splitlines()[-1])
     assert len(got["sets"]) == 2, [x["name"] for x in got["sets"]]
-    guess, fixo2 = got["sets"]
+    guess, fixo2 = sorted(got["sets"], key=lambda x: x["src"]["mode"] != "guess")   # the two jobs can finish in either order
     orig = got["orig"]
     assert all(e["version"] == before[e["id"]] for e in orig), "the source set is not changed"
     for x, mode, part in ((guess, "guess", "all"), (fixo2, "fix", "o2")):
@@ -399,7 +422,7 @@ print(json.dumps({{"sets": out, "orig": orig}}))
     # guess: from the windows alone, the points are back where they belong
     good = 0
     for e in guess["events"]:
-        st, en = e["window_start"] + 0.3, e["window_end"] - 0.3
+        st, en = e["window_start"] + PAD, e["window_end"] - PAD
         good += (abs(e["event_start"] - st - d) < 0.015 and abs(e["entry_peak_t"] - st - d) < 0.015
                  and abs(e["exit_peak_t"] - en - d) < 0.015 and e["optical_rise"] is not None
                  and e["entry_peak"] is not None and (e["notes"] or "").startswith("Fix"))

@@ -17,8 +17,12 @@ rules (O2 at the start of the plateau, E3 around the start of the fall) agreed w
 E3s within 25 ms; the new ones on 44-59 % (O2) and 61 % (E3) given his O1 and O3.
 
 Optical (O1, O2, O3; R1-R3 share their times). A trap raises the optical signal: rise, plateau, fall.
-  1. Search the event's window plus a margin (max(0.3 s, a quarter of the window) on each side; the end
-     of a trap is often past the window's end).
+  1. The window is someone's guess, but a close one, so nothing is put in the middle of the trap: the
+     rise is looked for from EDGE_S (300 ms) before the window's start to EDGE_S or EDGE_FRAC (30 %) of the
+     window after it, whichever is less, and the fall the same way around the window's end; O1 and O3 are
+     kept in those ranges (0.1.34; jake's O1 is within 300 ms of the window start in 93 % of his events,
+     his O3 within 300 ms of the end in 97 %). Up to 0.1.33 the largest rise and fall anywhere in the window plus a margin
+     were taken, which could put O3 halfway into a trap at a dip of its plateau.
   2. Smooth (1 kHz, 15 ms running median) and fit three flat levels, before / trap / after, the trap level
      above both; its two change points are the middle of the rise and of the fall. This finds the largest
      rise followed by a fall, wherever in the search range the NN looked.
@@ -56,7 +60,9 @@ from scipy.ndimage import median_filter
 FS1 = 1000.0                 # working rate for the optical channel and for medians
 OPT_SMOOTH_S = 0.015         # running median on the optical channel
 NOISE_WIN_S = 0.051          # noise = MAD around a running median this long
-MARGIN_MIN_S, MARGIN_FRAC = 0.3, 0.25
+MARGIN_MIN_S, MARGIN_FRAC = 0.3, 0.25    # (region(): how much signal export-snippets and fix() read)
+EDGE_S = 0.300               # O1 within this of the window start, O3 within this of its end (0.1.34)
+EDGE_FRAC = 0.30             # ... and no further into the window than this share of its length
 LEVEL_NEAR_S, LEVEL_FAR_S = 0.15, 0.5     # level before the trap: median of this range before the rise
 POST_NEAR_S, POST_FAR_S = 0.25, 0.6       # level after: this range after the fall (falls settle slowly)
 STAY_S = 0.03                             # O3: settled for this long
@@ -125,9 +131,10 @@ def _med(t, y, a, b, fallback=None):
     return float(np.median(y[m]))
 
 
-def _box(tz, z, lo_t, hi_t):
-    """Three flat levels (before, trap, after), the trap above both; the rise between lo_t and hi_t.
-    Returns (rise index, fall index) into z (first sample of the trap, first sample after it)."""
+def _box(tz, z, lo_t, hi_t, fall_lo=-math.inf, fall_hi=math.inf):
+    """Three flat levels (before, trap, after), the trap above both; the rise between lo_t and hi_t, the
+    fall between fall_lo and fall_hi. Returns (rise index, fall index) into z (first sample of the trap,
+    first sample after it)."""
     N = len(z)
     dt = tz[1] - tz[0] if N > 1 else 1.0
     mn = max(2, int(round(MIN_SEG_S / dt)))
@@ -138,6 +145,9 @@ def _box(tz, z, lo_t, hi_t):
         if tz[i] < lo_t or tz[i] > hi_t:
             continue
         j = np.arange(i + mn, N - mn + 1)
+        j = j[(tz[np.minimum(j, N - 1)] >= fall_lo) & (tz[np.minimum(j, N - 1)] <= fall_hi)]
+        if not j.size:
+            continue
         s_pre, q_pre = c1[i], c2[i]
         e_pre = q_pre - s_pre * s_pre / i
         s_mid, q_mid, l_mid = c1[j] - c1[i], c2[j] - c2[i], j - i
@@ -156,6 +166,25 @@ def _box(tz, z, lo_t, hi_t):
     return bi, bj
 
 
+def _steepest(tz, z, r0, r1, f0, f1, h_s=0.02):
+    """(rise index, fall index): the steepest rise between r0 and r1 and the steepest fall between f0 and f1
+    (change over h_s on each side), the fall after the rise."""
+    dt = tz[1] - tz[0] if len(tz) > 1 else 1.0
+    h = max(1, int(round(h_s / dt)))
+    if len(z) < 2 * h + 3:
+        raise FixError("too little signal around the window")
+    d = np.full(len(z), np.nan)
+    d[h:-h] = z[2 * h:] - z[:-2 * h]
+    r = np.nonzero((tz >= r0) & (tz <= r1) & np.isfinite(d))[0]
+    if not r.size:
+        raise FixError("no optical rise near the window's start")
+    i = int(r[np.nanargmax(d[r])])
+    f = np.nonzero((tz >= f0) & (tz <= f1) & np.isfinite(d) & (np.arange(len(z)) > i))[0]
+    if not f.size:
+        raise FixError("no optical fall near the window's end")
+    return i, int(f[np.nanargmin(d[f])])
+
+
 def _smooth_opt(t, opt, fs):
     t1, y1 = _block(t, _finite(opt), round(fs / FS1))
     w = max(3, int(round(OPT_SMOOTH_S * FS1)) | 1)
@@ -166,15 +195,18 @@ def optical(t, opt, fs, a, b):
     """{'event_start','event_plateau','event_end','fall_start'} and notes, searching [a, b] plus a margin."""
     t1, s = _smooth_opt(t, opt, fs)
     sig = _sigma(s, FS1)
-    m = max(MARGIN_MIN_S, MARGIN_FRAC * (b - a))
-    lo, hi = a - m, b + m
+    lo, hi = a - EDGE_S, b + EDGE_S
+    inside = min(EDGE_S, EDGE_FRAC * max(b - a, 0.0))
     sel = (t1 >= lo) & (t1 <= hi)
     if sel.sum() < 20:
         raise FixError("too little signal around the window")
     ts, ss = t1[sel], s[sel]
     k = max(1, int(math.ceil(len(ss) / 3000)))       # the box fit on at most ~3000 points
     tz, z = _block(ts, ss, k)
-    i, j = _box(tz, z, lo, b)
+    try:
+        i, j = _box(tz, z, lo, a + inside, b - inside, hi)
+    except FixError:            # no trap level above both sides there: the steepest rise and fall instead
+        i, j = _steepest(tz, z, lo, a + inside, b - inside, hi)
     dtz = tz[1] - tz[0] if len(tz) > 1 else 1.0 / FS1
     tr, tf = tz[i] - dtz / 2, tz[j] - dtz / 2          # middle of the rise / of the fall
     D = max(tf - tr, 2 * MIN_SEG_S)
@@ -204,6 +236,8 @@ def optical(t, opt, fs, a, b):
     w = max(1, int(round(STAY_S * FS1)))
     stay = np.array([keep[i:i + w].all() for i in range(len(keep))]) if len(keep) else keep
     o3 = first_after(tf, near & stay, tf + POST_FAR_S) or first_after(tf, near, tf + POST_FAR_S) or (tf + 0.05)
+    o1 = min(max(o1, a - EDGE_S), a + inside)             # near the window's edges, not mid-trap
+    o3 = min(max(o3, b - inside), b + EDGE_S)
     o2 = min(max(o2, o1 + 1e-3), fs_)
     if o3 <= o1:
         o3 = max(o1 + 2e-3, tf)
