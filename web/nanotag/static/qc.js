@@ -14,6 +14,49 @@
     var sv = window.localStorage.getItem('nanotag-qc-size');
     if (sv !== null && +sv >= 0 && +sv < SIZES.length) SZ = +sv;
   } catch (e) {}
+  // display options, on by default and remembered by the browser: time between points (editor),
+  // original positions of points moved in QC ("ghosts", editor and album)
+  var PREF = {gaps: true, ghost: true};
+  ['gaps', 'ghost'].forEach(function (k) {
+    try { var v = window.localStorage.getItem('nanotag-qc-' + k); if (v !== null) PREF[k] = v === '1'; } catch (e) {}
+  });
+  function setPref(k, v) {
+    PREF[k] = !!v;
+    try { window.localStorage.setItem('nanotag-qc-' + k, v ? '1' : '0'); } catch (e) {}
+    Array.prototype.forEach.call(document.querySelectorAll('input[data-pref="' + k + '"]'), function (c) { c.checked = PREF[k]; });
+    if (k === 'ghost') redrawThumbs();
+    if (ED) { side(); draw(); }
+  }
+  function prefBox(k, label, title) {
+    return '<label class="qc-pref" title="' + title + '"><input type="checkbox" data-pref="' + k + '"' + (PREF[k] ? ' checked' : '') +
+      '> ' + label + '</label>';
+  }
+  document.addEventListener('change', function (ev) {
+    var k = ev.target && ev.target.dataset && ev.target.dataset.pref;
+    if (k) setPref(k, ev.target.checked);
+  });
+  function fmtGap(dt) {        // 0.310 -> "310 ms", 0.0042 -> "4.2 ms", 1.237 -> "1.24 s"
+    if (dt == null || !isFinite(dt)) return '–';
+    var a = Math.abs(dt);
+    if (a >= 1) return dt.toFixed(2) + ' s';
+    var ms = dt * 1000;
+    return (Math.abs(ms) >= 10 ? String(Math.round(ms)) : ms.toFixed(1)) + ' ms';
+  }
+  function fmtAt(at) {
+    if (!at) return '';
+    var d = new Date(at * 1000);
+    return d.toLocaleDateString([], {year: 'numeric', month: 'short', day: 'numeric'}) + ' ' +
+      d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  }
+  function editorsTitle(eds) {
+    return 'Saved in QC by: ' + (eds || []).slice().reverse().map(function (x) { return x.user + ' (' + fmtAt(x.at) + ')'; }).join(', ');
+  }
+  function modHtml(by, eds, cls) {
+    if (!by) return '';
+    var many = eds && eds.length > 1;
+    return '<div class="' + cls + '" title="' + esc(editorsTitle(eds)) + '">modified by <b>' + esc(by) + '</b>' +
+      (many ? ' <span class="qc-i" aria-label="' + esc(editorsTitle(eds)) + '">i</span>' : '') + '</div>';
+  }
   var LAB = {event_start: 'O1', event_plateau: 'O2', event_end: 'O3', entry_base_t: 'E1', entry_peak_t: 'E2',
              exit_peak_t: 'E3', exit_base_t: 'E4', window_start: 'W', window_end: 'W'};
   var OPTF = ['event_start', 'event_plateau', 'event_end'], ELF = ['entry_base_t', 'entry_peak_t', 'exit_peak_t', 'exit_base_t'];
@@ -55,11 +98,12 @@
     h += '<label id="qc-cl-l" style="display:none">Cluster <select id="qc-cl"></select></label>';
     h += '<label>Show <select id="qc-show">' + [['all', 'all events'], ['flagged', 'red flags and warnings'], ['red', 'red flags'],
       ['warn', 'warnings'], ['unreviewed', 'not reviewed'], ['reviewed', 'reviewed'], ['suppressed', 'suppressed'],
-      ['marked', 'marked']].map(function (o) { return '<option value="' + o[0] + '">' + o[1] + '</option>'; }).join('') + '</select></label>';
+      ['marked', 'marked'], ['modified', 'modified in QC']].map(function (o) { return '<option value="' + o[0] + '">' + o[1] + '</option>'; }).join('') + '</select></label>';
     h += '<label>File <select id="qc-file"><option value="">all files</option></select></label>';
     h += '<span class="qc-size" title="Picture size (keys - and + while no event is open)">Pictures ' +
       '<button id="qc-smaller" type="button" aria-label="smaller pictures">−</button>' +
       '<span id="qc-szl"></span><button id="qc-larger" type="button" aria-label="larger pictures">+</button></span>';
+    h += prefBox('ghost', 'Original positions', 'Points moved in QC: show where they were before, dashed (pictures and editor)');
     h += '<button id="qc-resort" type="button" title="Sort again by the current flags (after fixing events)">↻ Re-sort</button>';
     b.innerHTML = h;
     $('qc-set').onchange = function () { go({set: this.value}); };
@@ -126,6 +170,7 @@
       case 'reviewed': return e.reviewed;
       case 'suppressed': return !!e.suppressed;
       case 'marked': return !!e.marked;
+      case 'modified': return !!e.modified;
     }
     return true;
   }
@@ -137,11 +182,11 @@
     progress();
   }
   function progress() {
-    var n = LIST.length, rev = 0, red = 0, warn = 0, sup = 0, mk = 0;
+    var n = LIST.length, rev = 0, red = 0, warn = 0, sup = 0, mk = 0, mod = 0;
     LIST.forEach(function (e) { rev += e.reviewed ? 1 : 0; red += e.red ? 1 : 0; warn += (!e.red && e.warn) ? 1 : 0;
-      sup += e.suppressed ? 1 : 0; mk += e.marked ? 1 : 0; });
+      sup += e.suppressed ? 1 : 0; mk += e.marked ? 1 : 0; mod += e.modified ? 1 : 0; });
     $('qc-prog').innerHTML = '<b>' + rev + '</b> of ' + n + ' reviewed · <b class="red">' + red + '</b> with red flags · <b class="warn">' +
-      warn + '</b> with warnings only · ' + sup + ' suppressed (left out of clustering) · ' + mk + ' marked' +
+      warn + '</b> with warnings only · ' + sup + ' suppressed (left out of clustering) · ' + mk + ' marked · ' + mod + ' modified in QC' +
       (VIEW.length !== n ? ' · showing ' + VIEW.length : '') +
       (RUN ? ' · ordered by distance from the cluster median in <i>' + esc(RUN.name) + '</i> at K = ' + RUN.k +
              ' (<a href="' + esc(RUN.report) + '" target="_blank">report</a>)' : '') +
@@ -170,7 +215,8 @@
     var fl = e.flags[0];
     var cl = RUN && e.cluster != null ? '<span class="qc-dot" style="background:' + RUN.colors[e.cluster] + '"></span>' +
       esc(RUN.display[e.cluster].split('\n')[0]) + (e.dist != null ? ' · ' + fmt(e.dist) : '') + ' · ' : '';
-    c.innerHTML = '<div class="h">' + cl + 'event ' + esc(e.event_no) + ' · ' + esc(e.file) + '</div>' +
+    c.classList.toggle('mod', !!e.modified);
+    c.innerHTML = modHtml(e.modified ? e.modified_by : null, e.editors, 'qc-mod') + '<div class="h">' + cl + 'event ' + esc(e.event_no) + ' · ' + esc(e.file) + '</div>' +
       '<canvas></canvas>' +
       '<div class="f ' + (fl ? fl.level : '') + '" title="' + esc(e.flags.map(function (f) { return f.text; }).join('; ')) + '">' +
       (fl ? esc(fl.text) + (e.flags.length > 1 ? ' (+' + (e.flags.length - 1) + ')' : '') : 'no flags') + '</div>' +
@@ -248,10 +294,24 @@
       }
       ctx.stroke();
       var fs = ch.role === 'elec' ? ELF : OPTF, col = ch.role === 'elec' ? COL.E : (ch.role === 'opt' ? COL.O : COL.R);
+      if (PREF.ghost && d.orig) {
+        fs.forEach(function (f) {
+          if (d.orig[f] == null) return;
+          ctx.strokeStyle = col; ctx.globalAlpha = 0.45; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(X(d.orig[f]), top); ctx.lineTo(X(d.orig[f]), top + hh); ctx.stroke();
+          ctx.setLineDash([]); ctx.globalAlpha = 1;
+        });
+      }
       fs.forEach(function (f) {
         if (tm[f] == null) return;
         ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(tm[f]), top); ctx.lineTo(X(tm[f]), top + hh); ctx.stroke();
       });
+    });
+  }
+  function redrawThumbs() {
+    Array.prototype.forEach.call(document.querySelectorAll('.qc-card canvas'), function (cv) {
+      var id = cv.parentNode.dataset.id;
+      if (THUMBS[id]) drawThumb(cv, THUMBS[id]);
     });
   }
   function updateItem(ev) {
@@ -261,6 +321,11 @@
     e.warn = ev.flags.filter(function (f) { return f.level === 'warn'; }).length;
     e.suppressed = ev.suppressed; e.suppress_reason = ev.suppress_reason; e.marked = ev.marked; e.mark_note = ev.mark_note;
     e.reviewed = ev.reviewed; e.version = ev.version;
+    if (ev.qc !== undefined) {
+      var q = ev.qc && ev.qc.modified ? ev.qc : null;
+      e.modified = !!q; e.modified_by = q ? q.by : null; e.editors = q ? q.editors : null;
+      if (THUMBS[e.id]) THUMBS[e.id].orig = q ? q.original : null;
+    }
     if (THUMBS[e.id]) THUMBS[e.id].times = ev.times;
     var c = document.querySelector('.qc-card[data-id="' + e.id + '"]');
     if (c) fillCard(c, e);
@@ -307,9 +372,12 @@
   function edHtml() {
     var box = $('qc-ed');
     box.innerHTML = '<div class="qc-ebox" role="dialog" aria-label="Quick editor">' +
-      '<div class="qc-ehead"><span class="t" id="qe-title"></span><span id="qe-cl"></span><span class="pos" id="qe-pos"></span></div>' +
+      '<div class="qc-ehead"><span class="t" id="qe-title"></span><span id="qe-mod"></span><span id="qe-cl"></span><span class="pos" id="qe-pos"></span></div>' +
       '<div class="qc-emain"><div class="qc-plot" id="qe-plot"><canvas id="qe-cv"></canvas></div>' +
-      '<div class="qc-side"><div id="qe-flags"></div><h4>Measures</h4><table id="qe-meas"></table>' +
+      '<div class="qc-side"><div class="qc-view">' + prefBox('gaps', 'Time between points', 'Brackets with the time between O1, O2, O3 and between E1…E4, and O1→O3, E1→E4') +
+      prefBox('ghost', 'Original positions', 'Points moved in QC: where they were before, dashed') + '</div>' +
+      '<div id="qe-flags"></div><h4>Measures</h4><table id="qe-meas"></table>' +
+      '<div id="qe-chg"></div>' +
       '<h4>Status</h4><div id="qe-status"></div>' +
       '<input class="qc-note" id="qe-note" placeholder="note for Mark (what needs fixing)" maxlength="500">' +
       '<div class="qc-keys"><b>Mouse:</b> drag a point (O1–O3, E1–E4) or a window edge; drag elsewhere to pan; wheel to zoom; ' +
@@ -404,6 +472,15 @@
       (e.marked ? '<div class="qc-flag" style="background:#ede9fe;color:#5b21b6">Marked' + (e.mark_note ? ': ' + esc(e.mark_note) : '') + '</div>' : '') +
       (e.reviewed ? '<div class="small muted">Reviewed.</div>' : '') +
       '<div class="small muted">Last change by ' + esc(e.updated_by || '?') + '.</div>';
+    var q = e.qc && e.qc.modified ? e.qc : null;
+    $('qe-mod').innerHTML = q ? modHtml(q.by, q.editors, 'qc-mod big') : '';
+    $('qe-chg').innerHTML = q ? '<h4>Changed in QC</h4><table class="qc-chg"><tr><th></th><th>before</th><th>now</th><th>Δ</th><th>by</th></tr>' +
+      q.changes.map(function (c) {
+        return '<tr title="' + esc(c.by ? 'saved by ' + c.by + ' ' + fmtAt(c.at) : 'changed outside QC (Tagger) after the QC edits') + '"><td>' +
+          esc(c.label) + '</td><td>' + fmtT(c.from) + '</td><td>' + fmtT(c.to) + '</td><td>' +
+          (c.d_ms == null ? '–' : (c.d_ms > 0 ? '+' : '') + fmtGap(c.d_ms / 1000)) + '</td><td>' + esc(c.by || 'Tagger') + '</td></tr>';
+      }).join('') + '</table>' +
+      (q.editors.length > 1 ? '<div class="small muted">' + esc(editorsTitle(q.editors)) + '</div>' : '') : '';
   }
   function buttons() {
     var ro = !CAN || !ED || !ED.e;
@@ -467,6 +544,28 @@
       ctx.setLineDash([5, 4]); ctx.strokeStyle = on ? '#0f172a' : COL.W; ctx.lineWidth = on ? 2 : 1.2;
       ctx.beginPath(); ctx.moveTo(x, G.T); ctx.lineTo(x, G.T + G.n * (G.hh + G.gap) - G.gap); ctx.stroke(); ctx.setLineDash([]);
     });
+    // original positions of points moved in QC (dashed)
+    var orig = PREF.ghost && ED.e && ED.e.qc && ED.e.qc.modified ? ED.e.qc.original : null;
+    if (orig) {
+      G.chs.forEach(function (ch, k) {
+        var top = G.top(k), col = ch.role === 'elec' ? COL.E : (ch.role === 'opt' ? COL.O : COL.R);
+        chField(ch.role).forEach(function (f) {
+          if (orig[f] == null || (tm[f] != null && Math.abs(orig[f] - tm[f]) < 1e-9)) return;
+          var x = G.X(orig[f]);
+          ctx.strokeStyle = col; ctx.globalAlpha = 0.5; ctx.lineWidth = 1.4; ctx.setLineDash([4, 4]);
+          ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + G.hh); ctx.stroke(); ctx.setLineDash([]);
+          var lab = (ch.role === 'optref' ? LAB[f].replace('O', 'R') : LAB[f]) + ' before';
+          ctx.font = '11px sans-serif'; ctx.fillStyle = col; ctx.fillText(lab, x + 3, top + G.hh * 0.45); ctx.globalAlpha = 1;
+        });
+      });
+      ['window_start', 'window_end'].forEach(function (f) {
+        if (orig[f] == null || (tm[f] != null && Math.abs(orig[f] - tm[f]) < 1e-9)) return;
+        var x = G.X(orig[f]);
+        ctx.strokeStyle = COL.W; ctx.globalAlpha = 0.45; ctx.lineWidth = 1; ctx.setLineDash([2, 5]);
+        ctx.beginPath(); ctx.moveTo(x, G.T); ctx.lineTo(x, G.T + G.n * (G.hh + G.gap) - G.gap); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      });
+    }
     // landmarks
     G.chs.forEach(function (ch, k) {
       var top = G.top(k), col = ch.role === 'elec' ? COL.E : (ch.role === 'opt' ? COL.O : COL.R);
@@ -487,6 +586,7 @@
         ctx.fillStyle = on ? '#fff' : col; ctx.fillText(lab, x - w / 2 + 4, ly + 12);
       });
     });
+    if (PREF.gaps) drawGaps(ctx, G, tm);
     ctx.restore();
     // axes labels
     ctx.fillStyle = '#374151'; ctx.font = '11px sans-serif';
@@ -505,6 +605,51 @@
     ctx.fillText(ED.sel ? 'selected: ' + (LAB[ED.sel] === 'W' ? (ED.sel === 'window_start' ? 'window start' : 'window end') : LAB[ED.sel]) +
       ' at ' + fmtT(tm[ED.sel]) + ' s' : 'drag a point, or press 1–7', (G.L + G.R) / 2, yb);
     ctx.textAlign = 'left';
+  }
+  // time between points: |---- 310 ms ----| between neighbouring points (first row) and over the whole
+  // event (O1→O3, E1→E4, second row), at the bottom of the optical and electrical panels
+  var GAPS = {opt: [[['event_start', 'event_plateau'], ['event_plateau', 'event_end']], [['event_start', 'event_end']]],
+              elec: [[['entry_base_t', 'entry_peak_t'], ['entry_peak_t', 'exit_peak_t'], ['exit_peak_t', 'exit_base_t']],
+                     [['entry_base_t', 'exit_base_t']]]};
+  var LASTGAPS = [];
+  function gapList(tm) {
+    var out = [];
+    Object.keys(GAPS).forEach(function (role) {
+      GAPS[role].forEach(function (row, r) {
+        row.forEach(function (pr) {
+          if (tm[pr[0]] == null || tm[pr[1]] == null) return;
+          out.push({role: role, row: r, a: pr[0], b: pr[1], dt: tm[pr[1]] - tm[pr[0]], text: fmtGap(tm[pr[1]] - tm[pr[0]])});
+        });
+      });
+    });
+    return out;
+  }
+  function drawGaps(ctx, G, tm) {
+    LASTGAPS = gapList(tm);
+    G.chs.forEach(function (ch, k) {
+      if (ch.role !== 'opt' && ch.role !== 'elec') return;
+      var top = G.top(k), base = top + G.hh, col = ch.role === 'elec' ? COL.E : COL.O, used = [];
+      LASTGAPS.filter(function (g) { return g.role === ch.role; }).forEach(function (g) {
+        var x1 = G.X(tm[g.a]), x2 = G.X(tm[g.b]), lo = Math.min(x1, x2), hi = Math.max(x1, x2);
+        var y = base - 12 - (1 - g.row) * 22, neg = g.dt < 0, c = neg ? '#b91c1c' : col;
+        ctx.strokeStyle = c; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(lo, y); ctx.lineTo(hi, y);
+        ctx.moveTo(lo, y - 5); ctx.lineTo(lo, y + 5); ctx.moveTo(hi, y - 5); ctx.lineTo(hi, y + 5); ctx.stroke();
+        ctx.font = '11.5px sans-serif';
+        var w = ctx.measureText(g.text).width + 8, cx = (lo + hi) / 2, ty = y;
+        // a label that does not fit between the bars goes above them; labels never overlap
+        if (w > hi - lo - 4) ty = y - 13;
+        for (var guard = 0; guard < 6; guard++) {
+          var hitL = used.some(function (u) { return Math.abs(u.y - ty) < 13 && cx - w / 2 < u.x2 && cx + w / 2 > u.x1; });
+          if (!hitL) break;
+          ty -= 13;
+        }
+        used.push({x1: cx - w / 2, x2: cx + w / 2, y: ty});
+        ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fillRect(cx - w / 2, ty - 7, w, 14);
+        ctx.fillStyle = c; ctx.textAlign = 'center'; ctx.fillText(g.text, cx, ty + 4); ctx.textAlign = 'left';
+        g.x = cx; g.y = ty;
+      });
+    });
   }
   function valueAt(ch, t) {
     var a = ch.t, n = a.length;
@@ -726,6 +871,8 @@
   // for tests/qc_test.py: where a point is on screen
   window.__nanotagQC = {
     state: function () { return ED && ED.e ? {id: ED.e.id, i: ED.i, times: ED.times, dirty: ED.dirty, sel: ED.sel} : null; },
+    gaps: function () { return PREF.gaps ? LASTGAPS.map(function (g) { return {a: g.a, b: g.b, text: g.text, row: g.row}; }) : []; },
+    fmtGap: fmtGap, pref: function () { return Object.assign({}, PREF); },
     xOf: function (t) { var G = geo(), b = document.getElementById('qe-cv').getBoundingClientRect(); return b.left + G.X(t); },
     yOfChannel: function (k) { var G = geo(), b = document.getElementById('qe-cv').getBoundingClientRect(); return b.top + G.top(k) + G.hh / 2; }
   };

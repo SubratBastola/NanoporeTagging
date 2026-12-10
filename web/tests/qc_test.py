@@ -1,5 +1,6 @@
 """Quality control (0.1.22): flags and order, suppress / mark / review, the quick editor, the Tagger's
 suppressed events, clustering without suppressed events, and Send to QC from a cluster report.
+0.1.24: "modified by" (QC-editor saves, and older edits), original positions, time between points.
 
     python tests/qc_test.py [--chromium PATH]
 
@@ -129,9 +130,10 @@ def check_server(srv, s, exp, nn):
     hist = json.loads(srv.py(f"import json; from nanotag import annotations as A; print(json.dumps([[h['action'], "
                              f"h['after_json']] for h in A.history({nn}) if h['event_id'] == {eid}]))"))
     acts = [h[0] for h in hist]
-    for a in ("suppress", "mark", "update"):
+    for a in ("suppress", "mark", "qc"):
         assert a in acts, acts
-    assert any(h[0] == "update" and '"suppressed": 0' in (h[1] or "") for h in hist), "the edit that un-suppressed is in the history"
+    assert "update" not in acts, ("QC-editor saves are recorded as 'qc' (0.1.24)", acts)
+    assert any(h[0] == "qc" and '"suppressed": 0' in (h[1] or "") for h in hist), "the edit that un-suppressed is in the history"
     # ---- the Tagger: a suppressed column and hatched bands, editing in the Tagger un-suppresses
     out = json.loads(srv.py(CTX + f"""
 import json
@@ -200,7 +202,59 @@ print(json.dumps([c['id'] for c in T.table_columns(T.table_rows(ctx, e))]))"""))
     return run, bad
 
 
-def check_browser(srv, exp, nn, run, bad, chromium):
+def check_modified(srv, s, nn):
+    """0.1.24: events saved in the QC editor are "modified"; Tagger edits are not; edits from before 0.1.24 are."""
+    base, api = srv.base, f"{srv.base}/api/qc"
+    since = float(srv.py("from nanotag import qc as QC; print(QC.qc_since())"))
+    assert 0 < since <= time.time(), since
+    evs = ok(s.get(f"{api}/sets/{nn}/events"), "events").json()["events"]
+    fresh = [e for e in evs if not e["modified"] and not e["red"] and not e["warn"]]
+    assert len(fresh) >= 4 and all(e["modified_by"] is None for e in fresh)
+    a, b, c = fresh[0]["id"], fresh[1]["id"], fresh[2]["id"]
+    # admin moves O2 by +5 ms in QC
+    d = ok(s.get(f"{api}/events/{a}"), "event").json()["event"]
+    assert d["qc"] is None, d["qc"]
+    o2 = d["times"]["event_plateau"]
+    r = ok(s.post(f"{api}/events/{a}/save", json={"times": {"event_plateau": o2 + 0.005}, "version": d["version"]}), "save").json()
+    q = r["event"]["qc"]
+    assert q["modified"] and q["by"] == "admin" and [x["user"] for x in q["editors"]] == ["admin"], q
+    assert [x["field"] for x in q["changes"]] == ["event_plateau"] and abs(q["changes"][0]["d_ms"] - 5.0) < 0.01 \
+        and abs(q["original"]["event_plateau"] - o2) < 1e-9 and q["changes"][0]["by"] == "admin", q
+    # a second person (the contractor) moves E3: "modified by" names the last one, both are listed
+    srv.py("from nanotag import auth; auth.add_user('contractor', 'Contractor-pass-2026!', enforce_policy=False)")
+    u = srv.session("contractor", "Contractor-pass-2026!")
+    d = ok(u.get(f"{api}/events/{a}"), "event").json()["event"]
+    r = ok(u.post(f"{api}/events/{a}/save", json={"times": {"exit_peak_t": d["times"]["exit_peak_t"] - 0.002},
+                                                   "version": d["version"]}), "save").json()["event"]["qc"]
+    assert r["by"] == "contractor" and [x["user"] for x in r["editors"]] == ["admin", "contractor"], r
+    assert {x["field"]: x["by"] for x in r["changes"]} == {"event_plateau": "admin", "exit_peak_t": "contractor"}, r
+    # an edit in the Tagger (action 'update') is not a QC change
+    srv.py(f"""from nanotag import annotations as A
+e = A.get_event({b}); A.update_event({b}, {{'event_end': e['event_end'] + 0.01}}, e['version'], 'oguz')""")
+    lst = {e["id"]: e for e in ok(s.get(f"{api}/sets/{nn}/events"), "events").json()["events"]}
+    assert lst[a]["modified"] and lst[a]["modified_by"] == "contractor" and len(lst[a]["editors"]) == 2
+    assert not lst[b]["modified"], "a Tagger edit made after 0.1.24 is not 'modified in QC'"
+    # ...but edits made before 0.1.24 (QC and Tagger were not told apart then) count
+    srv.py(f"from nanotag.db import db\nwith db() as con: con.execute(\"UPDATE site_meta SET value=? WHERE key='qc_tracking_since'\", (repr({time.time() + 3600}),))")
+    lst = {e["id"]: e for e in ok(s.get(f"{api}/sets/{nn}/events"), "events").json()["events"]}
+    assert lst[b]["modified"] and lst[b]["modified_by"] == "oguz", lst[b]
+    srv.py(f"from nanotag.db import db\nwith db() as con: con.execute(\"UPDATE site_meta SET value=? WHERE key='qc_tracking_since'\", (repr({since}),))")
+    # putting every point back: no longer modified (the history keeps the edits)
+    d = ok(s.get(f"{api}/events/{c}"), "event").json()["event"]
+    t0 = d["times"]["event_start"]
+    d = ok(s.post(f"{api}/events/{c}/save", json={"times": {"event_start": t0 + 0.003}, "version": d["version"]}), "save").json()["event"]
+    assert d["qc"]["modified"]
+    d = ok(s.post(f"{api}/events/{c}/save", json={"times": {"event_start": t0}, "version": d["version"]}), "save").json()["event"]
+    assert d["qc"] is not None and not d["qc"]["modified"] and d["qc"]["changes"] == [], d["qc"]
+    # album pictures carry the original positions of modified events
+    th = ok(s.get(f"{api}/sets/{nn}/thumbs", params={"ids": f"{a},{c}"}), "thumbs").json()
+    assert set(th[str(a)]["orig"]) == {"event_plateau", "exit_peak_t"} and th[str(c)]["orig"] is None, th[str(a)]["orig"]
+    print("  QC modified: QC saves are 'modified by' the last person (all of them listed), with the original positions "
+          "and the change per point; Tagger edits after 0.1.24 don't count, older edits do; putting points back clears it")
+    return a
+
+
+def check_browser(srv, exp, nn, run, bad, chromium, mod_id=None):
     from playwright.sync_api import sync_playwright
     errors = []
     with sync_playwright() as p:
@@ -335,6 +389,53 @@ def check_browser(srv, exp, nn, run, bad, chromium):
         pg.locator("#opts input[value='supp']").check()
         pg.click("#supp-row")
         pg.wait_for_function("/Un-suppressed/.test(document.getElementById('msg').textContent)", timeout=15000)
+        # ---- 0.1.24: modified by, original positions, time between points
+        pg.goto(f"{srv.base}/experiments/{exp}/qc?set={nn}", referer=srv.base + "/experiments")
+        pg.wait_for_selector(".qc-card", timeout=30000)
+        assert pg.evaluate("[window.__nanotagQC.fmtGap(0.31), window.__nanotagQC.fmtGap(0.0042), "
+                           "window.__nanotagQC.fmtGap(1.237), window.__nanotagQC.fmtGap(-0.012)]") == \
+            ["310 ms", "4.2 ms", "1.24 s", "-12 ms"]
+        card = pg.locator(f".qc-card[data-id='{mod_id}']")
+        pg.select_option("#qc-show", "modified")
+        pg.wait_for_function(f"document.querySelector('.qc-card[data-id=\"{mod_id}\"]')", timeout=10000)
+        n_mod = pg.evaluate("document.querySelectorAll('.qc-card').length")
+        assert n_mod == pg.evaluate("document.querySelectorAll('.qc-card .qc-mod').length") and n_mod >= 3, n_mod
+        assert "modified by contractor" in card.locator(".qc-mod").inner_text() and card.locator(".qc-i").count() == 1
+        assert "admin" in card.locator(".qc-mod").get_attribute("title")
+        assert "modified in QC" in pg.locator("#qc-prog").inner_text()
+        card.click()
+        pg.wait_for_function(f"window.__nanotagQC.state() && window.__nanotagQC.state().id === {mod_id}", timeout=20000)
+        pg.wait_for_function("/modified by contractor/.test(document.getElementById('qe-mod').textContent)", timeout=10000)
+        rows = pg.locator("#qe-chg table tr").count()
+        assert rows == 3 and "O2" in pg.locator("#qe-chg").inner_text() and "E3" in pg.locator("#qe-chg").inner_text(), rows
+        time.sleep(0.3)
+        gaps = pg.evaluate("window.__nanotagQC.gaps()")
+        assert [(g["a"], g["b"], g["row"]) for g in gaps] == [
+            ("event_start", "event_plateau", 0), ("event_plateau", "event_end", 0), ("event_start", "event_end", 1),
+            ("entry_base_t", "entry_peak_t", 0), ("entry_peak_t", "exit_peak_t", 0), ("exit_peak_t", "exit_base_t", 0),
+            ("entry_base_t", "exit_base_t", 1)], gaps
+        st = pg.evaluate("window.__nanotagQC.state()")["times"]
+        want = pg.evaluate(f"window.__nanotagQC.fmtGap({st['event_end']} - {st['event_start']})")
+        assert gaps[2]["text"] == want and (want.endswith(" ms") or want.endswith(" s")), (gaps[2], want)
+        # dragging a point updates its brackets
+        yk = pg.evaluate("window.__nanotagQC.yOfChannel(0)")
+        x0 = pg.evaluate(f"window.__nanotagQC.xOf({st['event_plateau']})")
+        pg.mouse.move(x0, yk); pg.mouse.down(); pg.mouse.move(x0 + 40, yk, steps=4); pg.mouse.up()
+        g2 = pg.evaluate("window.__nanotagQC.gaps()")
+        assert g2[0]["text"] != gaps[0]["text"] and g2[2]["text"] == gaps[2]["text"], (g2[:3], gaps[:3])
+        pg.click("#qe-revert")
+        # the checkboxes: on by default, remembered
+        assert pg.locator(".qc-view input[data-pref='gaps']").is_checked() and pg.locator(".qc-view input[data-pref='ghost']").is_checked()
+        pg.locator(".qc-view input[data-pref='gaps']").uncheck()
+        assert pg.evaluate("window.__nanotagQC.gaps()") == [] and pg.evaluate("localStorage.getItem('nanotag-qc-gaps')") == "0"
+        pg.locator(".qc-view input[data-pref='gaps']").check()
+        pg.locator(".qc-view input[data-pref='ghost']").uncheck()
+        assert not pg.locator("#qc-bar input[data-pref='ghost']").is_checked(), "one setting for the album and the editor"
+        pg.locator(".qc-view input[data-pref='ghost']").check()
+        pg.keyboard.press("Escape")
+        assert not errors, "browser errors:\n" + "\n".join(errors)
+        print("  [browser] QC 0.1.24: 'modified by' on the pictures (with i for several people) and in the editor, Show: modified, "
+              "the change table, time between points (7 brackets, updated while dragging), checkboxes on by default and remembered")
         assert not errors, "browser errors:\n" + "\n".join(errors)
         print("  [browser] Tagger: Show suppressed ticked by default, Suppress / un-suppress selected, hatched "
               "bands hidden when unticked")
@@ -351,7 +452,8 @@ def main():
         s, exp, nn = setup(srv, tmp)
         sys.path.insert(0, str(HERE.parent))
         run, bad = check_server(srv, s, exp, nn)
-        check_browser(srv, exp, nn, run, bad, args.chromium)
+        mod_id = check_modified(srv, s, nn)
+        check_browser(srv, exp, nn, run, bad, args.chromium, mod_id)
         print("\nQC TEST PASSED")
     finally:
         srv.stop()

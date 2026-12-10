@@ -95,14 +95,14 @@ def check_server(srv, s, exp, run):
           f"({len(disk) // 1000} kB file -> {int(r.headers.get('Content-Length', 0)) // 1000} kB sent)")
 
     # ---- 2. schema, names, colors
-    assert srv.py("from nanotag.db import connect; c = connect(); print(c.execute('PRAGMA user_version').fetchone()[0])") == "5"
+    assert srv.py("from nanotag.db import connect; c = connect(); print(c.execute('PRAGMA user_version').fetchone()[0])") == "6"
     out = srv.py("""
 import sqlite3, tempfile, os
 from nanotag.db import migrate
 p = os.path.join(tempfile.mkdtemp(), 'old.sqlite3')
 c = sqlite3.connect(p); migrate(c); c.execute('DROP TABLE cluster_colors'); c.execute('PRAGMA user_version=3'); c.commit()
 print(migrate(c), [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE name='cluster_colors'")])""")
-    assert out == "5 ['cluster_colors']", out
+    assert out == "6 ['cluster_colors']", out
     out = srv.py("""
 import sqlite3, tempfile, os
 from nanotag.db import migrate
@@ -113,7 +113,7 @@ for col in ('suppressed', 'suppress_reason', 'marked', 'mark_note', 'reviewed_by
 c.execute('PRAGMA user_version=4'); c.commit()
 print(migrate(c), sorted(r[1] for r in c.execute('PRAGMA table_info(events)') if r[1] in
       ('suppressed', 'suppress_reason', 'marked', 'mark_note', 'reviewed_by', 'reviewed_at')))""")
-    assert out == "5 ['mark_note', 'marked', 'reviewed_at', 'reviewed_by', 'suppress_reason', 'suppressed']", out
+    assert out == "6 ['mark_note', 'marked', 'reviewed_at', 'reviewed_by', 'suppress_reason', 'suppressed']", out
     api = f"{base}/api/cluster/{rid}"
 
     def name(k, c, v):

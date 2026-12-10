@@ -1126,17 +1126,18 @@ def _register_routes(app):
         get_set_or_404(set_id)
         ids = [int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()][:80]
         pts = min(600, max(120, request.args.get("pts", 220, type=int)))
+        evs = [e for e in (A.get_event(eid) for eid in ids) if e is not None and e["set_id"] == set_id and not e["deleted"]]
+        mods = QC.qc_mods(evs)
         out = {}
-        for eid in ids:
-            e = A.get_event(eid)
-            if e is None or e["set_id"] != set_id or e["deleted"]:
-                continue
+        for e in evs:
             try:
                 tr = QC.trace(e, points=pts, compact=True)
             except Exception as ex:     # noqa: BLE001
-                app.logger.warning("QC thumb for event %s failed: %s", eid, ex)
+                app.logger.warning("QC thumb for event %s failed: %s", e["id"], ex)
                 tr = None
-            out[str(eid)] = {"trace": tr, "times": {f: QC._num(e.get(f)) for f in QC.MOVABLE}}
+            md = mods.get(e["id"]) or {}
+            out[str(e["id"])] = {"trace": tr, "times": {f: QC._num(e.get(f)) for f in QC.MOVABLE},
+                                 "orig": md.get("original") if md.get("modified") else None}
         return jsonify(out)
 
     @app.get("/api/qc/sets/<int:set_id>/details")
@@ -1204,7 +1205,7 @@ def _register_routes(app):
         fields = {k: v for k, v in (d.get("fields") or {}).items() if k in allowed and e.get(k) != v}
         try:
             if fields:
-                A.update_event(event_id, fields, d.get("version"), current_user.username)
+                A.update_event(event_id, fields, d.get("version"), current_user.username, action="qc")
         except A.ConflictError as ex:
             return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(event_id), s["formula"])}), 409
         st = d.get("state") or {}

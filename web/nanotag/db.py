@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from .config import cfg
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS users (
@@ -269,7 +269,17 @@ def migrate(con=None):
                 if name not in cols:
                     con.execute(f"ALTER TABLE events ADD COLUMN {name} {decl}")
             con.execute("PRAGMA user_version=5")
-        # future migrations: if v < 6: ...
+        if v < 6:
+            # v6: "modified in QC". QC-editor saves are recorded with action 'qc' (Tagger edits stay 'update');
+            # edits made before this release can't be told apart, so 'update' entries older than
+            # qc_tracking_since count as QC edits too. A small key/value table and an index; older releases
+            # ignore both.
+            con.execute("CREATE TABLE IF NOT EXISTS site_meta (key TEXT PRIMARY KEY, value TEXT)")
+            con.execute("CREATE INDEX IF NOT EXISTS ix_hist_event ON event_history(event_id)")
+            con.execute("INSERT OR IGNORE INTO site_meta(key, value) VALUES ('qc_tracking_since', ?)",
+                        (repr(time.time()),))
+            con.execute("PRAGMA user_version=6")
+        # future migrations: if v < 7: ...
         return con.execute("PRAGMA user_version").fetchone()[0]
     finally:
         if own:

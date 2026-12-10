@@ -12,6 +12,10 @@ Flags (QC_RULES):
   warning  landmarks out of order (O1 > O2 > O3 or E1 > E2 > E3 > E4)
            not fully tagged (window only, or some points missing)
 (A landmark outside the window is not a flag: windows are often drawn tight.)
+Modified in QC (0.1.24): saves made in the QC editor are recorded with action 'qc' (Tagger edits stay
+'update'). An event is "modified" when one of its points or window edges differs from where it was before
+its first QC edit; "modified by" names the last person who saved it in QC. Edits made before 0.1.24 can't
+be told apart, so 'update' edits older than site_meta.qc_tracking_since count as QC edits too.
 With a clustering run ("Send to QC" from a report) each event also gets its distance from its cluster's
 median (the mean difference of its feature ranks from the cluster's median ranks, 0..1): after the red
 and warning flags, the events farthest from their cluster median come first.
@@ -35,6 +39,7 @@ OPT_VAL = {"event_start": ("optical_base", "opticalre_base"), "event_plateau": (
 ELEC_VAL = {"entry_base_t": "entry_base", "entry_peak_t": "entry_peak", "exit_peak_t": "exit_peak",
             "exit_base_t": "exit_base"}
 MOVABLE = [f for _, f in POINTS + WINDOW]
+LABEL = {f: lab for lab, f in POINTS} | {"window_start": "window start", "window_end": "window end"}
 QC_RULES = ("red: entry spike in the second half of the window; exit spike in the first half. "
             "warning: landmarks out of order; not fully tagged.")
 
@@ -105,6 +110,81 @@ def derived(e, formula):
     return {k: (None if _num(v) is None else float(v)) for k, v in d.items()}
 
 
+# ------------------------------------------------------------------ modified in QC
+def qc_since():
+    """Edits ('update') older than this count as QC edits: before 0.1.24 the two weren't told apart."""
+    try:
+        with db() as con:
+            r = one(con, "SELECT value FROM site_meta WHERE key='qc_tracking_since'")
+        return float(r["value"]) if r else 0.0
+    except Exception:       # noqa: BLE001  (a database from before schema v6)
+        return 0.0
+
+
+def _counted(h, since):
+    return h["action"] == "qc" or (h["action"] == "update" and (h["at"] or 0) < since)
+
+
+def _differs(a, b):
+    a, b = _num(a), _num(b)
+    if a is None or b is None:
+        return (a is None) != (b is None)
+    return abs(a - b) > 1e-9
+
+
+def qc_mods(events, set_id=None):
+    """{event id: what QC changed} for the events (dicts as stored) that were saved in the QC editor:
+    modified (a point or window edge differs from before the first QC edit), by / at (the last QC save),
+    editors [{user, at}] (everyone who saved it in QC, last save of each, oldest first), original
+    {field: time before QC} and changes [{field, label, from, to, d_ms, by, at}] for the fields that differ.
+    Events never saved in QC are left out."""
+    evs = {int(e["id"]): e for e in events}
+    if not evs:
+        return {}
+    since = qc_since()
+    cols = "SELECT event_id, action, username, at, before_json, after_json FROM event_history"
+    with db() as con:
+        if set_id is not None:
+            hs = rows(con, f"{cols} WHERE set_id=? AND action IN ('qc', 'update') ORDER BY id", (int(set_id),))
+        else:
+            ids = list(evs)
+            hs = rows(con, f"{cols} WHERE event_id IN ({','.join('?' * len(ids))}) "
+                           f"AND action IN ('qc', 'update') ORDER BY id", ids)
+    by_ev = {}
+    for h in hs:
+        if h["event_id"] in evs:
+            by_ev.setdefault(h["event_id"], []).append(h)
+    out = {}
+    for eid, hl in by_ev.items():
+        first = next((i for i, h in enumerate(hl) if _counted(h, since)), None)
+        if first is None:
+            continue
+        e = evs[eid]
+        orig = {f: _num(e.get(f)) for f in MOVABLE}
+        for h in reversed(hl[first:]):          # undo every edit since the first QC edit
+            before = jload(h["before_json"], {}) or {}
+            for f in MOVABLE:
+                if f in before:
+                    orig[f] = _num(before[f])
+        counted = [h for h in hl[first:] if _counted(h, since)]
+        last = {}
+        for h in counted:
+            last[h["username"] or "?"] = h["at"]
+        changes = []
+        for f in MOVABLE:
+            cur = _num(e.get(f))
+            if not _differs(orig[f], cur):
+                continue
+            who = next((h for h in reversed(counted) if f in (jload(h["after_json"], {}) or {})), None)
+            changes.append({"field": f, "label": LABEL[f], "from": orig[f], "to": cur,
+                            "d_ms": None if orig[f] is None or cur is None else round((cur - orig[f]) * 1000.0, 3),
+                            "by": who["username"] if who else None, "at": who["at"] if who else None})
+        out[eid] = {"modified": bool(changes), "by": counted[-1]["username"], "at": counted[-1]["at"],
+                    "editors": [{"user": u, "at": t} for u, t in sorted(last.items(), key=lambda x: x[1])],
+                    "original": {c["field"]: c["from"] for c in changes}, "changes": changes}
+    return out
+
+
 # ------------------------------------------------------------------ distance from the cluster median
 def cluster_distances(run, k, set_id):
     """{db event id: (cluster, distance from its cluster's median ranks)} for the run's events of this set."""
@@ -141,10 +221,13 @@ def event_list(set_id, run=None, k=None):
         recs = {r["id"]: r for r in rows(con, "SELECT id, file_name, condition FROM recordings WHERE experiment_id=?",
                                          (s["experiment_id"],))}
     dist = cluster_distances(run, k, set_id) if run is not None else {}
+    events = A.list_events(set_id)
+    mods = qc_mods(events, set_id)
     out = []
-    for e in A.list_events(set_id):
+    for e in events:
         fl = flags(e)
         c, dd = dist.get(e["id"], (None, None))
+        md = mods.get(e["id"]) or {}
         out.append({
             "id": e["id"], "event_no": e["event_no"], "rec": e["recording_id"],
             "file": recs.get(e["recording_id"], {}).get("file_name", ""),
@@ -154,6 +237,8 @@ def event_list(set_id, run=None, k=None):
             "marked": int(e.get("marked") or 0), "mark_note": e.get("mark_note"),
             "reviewed": bool(e.get("reviewed_at")), "reviewed_by": e.get("reviewed_by"),
             "cluster": c, "dist": dd, "version": e["version"],
+            "modified": bool(md.get("modified")), "modified_by": md.get("by") if md.get("modified") else None,
+            "editors": md.get("editors") if md.get("modified") else None,
         })
     out.sort(key=lambda r: (-r["red"], -r["warn"], -(r["dist"] if r["dist"] is not None else -1.0),
                             r["file"], r["event_no"] if r["event_no"] is not None else 1e18, r["id"]))
@@ -176,7 +261,8 @@ def event_detail(e, formula):
             "derived": derived(e, formula), "flags": [{"level": lv, "text": tx} for lv, tx in flags(e)],
             "suppressed": int(e.get("suppressed") or 0), "suppress_reason": e.get("suppress_reason"),
             "marked": int(e.get("marked") or 0), "mark_note": e.get("mark_note"),
-            "reviewed": bool(e.get("reviewed_at")), "updated_by": e.get("updated_by")}
+            "reviewed": bool(e.get("reviewed_at")), "updated_by": e.get("updated_by"),
+            "qc": qc_mods([e]).get(e["id"])}
 
 
 def trace(e, t0=None, t1=None, points=1600, compact=False):
@@ -253,5 +339,5 @@ def save(e, times, version, user, formula):
     upd = values_for(e, times)
     if not upd:
         return event_detail(A.get_event(e["id"]), formula), False
-    e2 = A.update_event(e["id"], upd, version, user)
+    e2 = A.update_event(e["id"], upd, version, user, action="qc")
     return event_detail(e2, formula), True

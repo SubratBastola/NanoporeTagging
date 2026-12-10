@@ -156,7 +156,9 @@ def add_event(set_id, rec_id, fields, user):
     return insert_events(set_id, rec_id, [fields], user, action="create")[0]
 
 
-def update_event(event_id, fields, expected_version, user):
+def update_event(event_id, fields, expected_version, user, action="update"):
+    """Change an event. `action` names the edit in the history: "update" (Tagger and imports) or "qc"
+    (the QC editor; those are the edits QC shows as "modified by")."""
     fields = {k: v for k, v in fields.items() if k in EVENT_FIELDS}
     if not fields:
         return get_event(event_id)
@@ -176,7 +178,7 @@ def update_event(event_id, fields, expected_version, user):
                     list(fields.values()) + [user, t, event_id])
         con.execute("INSERT INTO event_history(event_id, set_id, action, username, at, before_json, after_json) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (event_id, cur["set_id"], "update", user, t,
+                    (event_id, cur["set_id"], action, user, t,
                      jdump({k: cur[k] for k in fields} | ({"suppressed": 1} if unsuppress else {})),
                      jdump(fields | ({"suppressed": 0} if unsuppress else {}))))
         _bump(con, cur["set_id"])

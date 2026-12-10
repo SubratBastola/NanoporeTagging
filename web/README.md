@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.23.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.24.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.23.tar.gz
-cd nanotag-0.1.23
+tar xzf nanotag-0.1.24.tar.gz
+cd nanotag-0.1.24
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -282,7 +282,14 @@ checks every event of a set before you cluster. It opens on the newest NN set.
     fully tagged. A landmark outside the window is not a flag.
   - **Show** filters by red flags, warnings, not reviewed, reviewed, suppressed or marked; **File**
     keeps one recording.
-  - The line above the album counts reviewed, flagged, suppressed and marked events.
+  - The line above the album counts reviewed, flagged, suppressed, marked and modified events.
+  - **Modified in QC.** An event saved in the QC editor says **modified by** *name* at the top of its
+    picture: the last person who saved it there. An **i** after the name means several people did;
+    pointing at it lists them with dates. **Show: modified in QC** lists those events. **Original
+    positions** (ticked by default) draws where the moved points were before, dashed. An event counts
+    as modified while one of its points or window edges is away from where it was before its first QC
+    save; edits made in the Tagger don't count. Edits made before 0.1.24 count whether they were made
+    in QC or the Tagger, because NanoTag didn't tell them apart then.
   - **Pictures − / +** (or the <kbd>-</kbd> and <kbd>+</kbd> keys) makes the pictures smaller or larger,
     in five sizes; the browser remembers the choice.
   - **↻ Re-sort** sorts again after fixes.
@@ -290,6 +297,14 @@ checks every event of a set before you cluster. It opens on the newest NN set.
   - Drag any point (O1–O3, E1–E4) or a window edge with the mouse. The measures (duration, OSC,
     RefOSC, spikes) and the flags update as you drag. Drag elsewhere to pan, use the wheel to zoom,
     and double-click to see the whole event again.
+  - **Time between points** (ticked by default): brackets like `|---- 310 ms ----|` between O1, O2
+    and O3 at the bottom of the optical channel and between E1, E2, E3 and E4 at the bottom of the
+    electrical channel, with O1→O3 and E1→E4 on a second row. Times under 1 s are in ms (one decimal
+    under 10 ms), longer ones in s. A label that does not fit between its bars goes above them; a
+    negative time (points out of order) is red. They follow the points as you drag.
+  - A modified event shows **modified by** *name* in the editor's title bar, its original positions
+    dashed ("O2 before"), and a **Changed in QC** table: each moved point, where it was, where it is,
+    the difference and who moved it. Both checkboxes are remembered by the browser.
   - **Save** saves; it is greyed out while there is nothing to save. **◀ Previous** and **Next ▶**
     save first (untick "save on Previous / Next" to stop that) and count the event as reviewed.
   - The 10 events before and after the open one are fetched as soon as it opens, then up to 40 on

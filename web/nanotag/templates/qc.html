@@ -60,6 +60,17 @@
   .qc-keys{font-size:11.5px;color:#6b7280;line-height:1.6;margin-top:10px}
   .qc-keys kbd{border:1px solid #d1d5db;border-radius:3px;padding:0 4px;background:#f9fafb;font-size:11px}
   .qc-note{width:100%;font-size:12.5px;margin-top:4px}
+  /* modified in QC, time between points, original positions (0.1.24) */
+  .qc-mod{font-size:11.5px;color:#075985;background:#e0f2fe;border-radius:5px;padding:1px 6px;margin:0 0 3px;
+          white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qc-mod.big{font-size:13px;margin:0;padding:2px 8px}
+  .qc-i{display:inline-block;width:14px;height:14px;line-height:14px;border-radius:50%;background:#0369a1;color:#fff;
+        font:italic bold 10px Georgia,serif;text-align:center;cursor:help;vertical-align:1px}
+  .qc-pref{font-size:13px;color:#374151;white-space:nowrap}
+  .qc-view{display:flex;flex-direction:column;gap:2px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #f1f5f9}
+  .qc-view .qc-pref{font-size:12.5px}
+  .qc-side table.qc-chg td,.qc-side table.qc-chg th{font-size:12px;padding:2px 3px;text-align:right;font-variant-numeric:tabular-nums}
+  .qc-side table.qc-chg td:first-child{text-align:left}.qc-side table.qc-chg th{color:#6b7280;font-weight:500}
 </style>
 <div class="small muted"><a href="{{ url_for('experiments') }}">Experiments</a> ›
   <a href="{{ url_for('experiment', exp_id=exp.id) }}#annotations">{{ exp.name }}</a> ›</div>
