@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.29.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.30.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.29.tar.gz
-cd nanotag-0.1.29
+tar xzf nanotag-0.1.30.tar.gz
+cd nanotag-0.1.30
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -127,7 +127,7 @@ Export, Jobs, Settings.
   Filter by name or experiment, or hide sets without events (remembered). The flag and "modified"
   counts fill in a moment after the page opens. In an experiment, **📚 Annotation sets** is the first
   entry of its sidebar, and its Annotations tab lists the sets in the same order.
-- **📈 Reports** lists every HTML cluster report with its experiment, newest first.
+- **📈 Reports** lists every HTML cluster report with its experiment and annotation set(s), newest first.
 - **Experiment pages** have tabs:
   **Recordings · Annotations · Neural network · Clustering · Export · Jobs · Settings & access**.
 - **📁 Files** is a browser for the server folders NanoTag can read. From it you can:
@@ -422,8 +422,16 @@ A run started by mistake can be stopped: **⏹ Stop** on its row (Clustering res
 
 Outputs:
 
-- the interactive **HTML report**, with the sample name in large type under its title (also in the
-  PDF). Everything below is shared: everyone who opens the report from
+- the interactive **HTML report**, with the **experiment's name** in large type under its title and
+  the sample name under it (both also in the PDF and in Download HTML).
+  - **Data source**, the first section of the Report tab: the annotation set(s) the run clustered,
+    with what made each (algorithm and checkpoint, imported, QC corrections of …, clone of …) and its
+    number of events in the run; the conditions clustered when the run was limited to some; and the
+    ABF files with their condition and number of events (and set, when the run pooled several). The
+    numbers come from the run's own labels, so they add up to the report's events. Its **Show** box
+    (ticked by default, remembered by the browser) hides the section; unticked, it is also left out of
+    Save as PDF and Download HTML, for reports going to customers (set names made by the neural
+    network include who ran it). The experiment's name stays in both. The run's ZIP keeps the section. Everything below is shared: everyone who opens the report from
   NanoTag sees the same names and colors.
   - **Names.** In the K Breakdown table (and in the Explore other K table), the small ✎ next to a
     cluster gives it a friendly name, shown in parentheses — `C0 (Full)`, `C1 (Partial 1)` (Enter

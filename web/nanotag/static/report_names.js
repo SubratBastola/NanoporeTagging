@@ -93,6 +93,16 @@
     '.nt-export{margin-left:8px;font-size:13px;padding:6px 12px}' +
     '.nt-ev-radar{width:290px;height:270px;display:block;margin:6px 0;border:1px solid #e5e7eb;border-radius:6px}' +
     '.nt-ev-panel label.nt-ev-rl{display:block;margin-top:2px}' +
+    '.nt-exp-head{font-size:24px;font-weight:700;color:#0f172a;margin:2px 0 4px;line-height:1.25}' +
+    '.nt-exp-head .l{font-size:13px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.04em;display:block}' +
+    '.nt-exp-head .o{font-size:13px;font-weight:400;color:#475569}' +
+    '.nt-src h2 label{font-size:13px;font-weight:400;margin-left:12px;color:#374151;cursor:pointer}' +
+    '.nt-src-body{font-size:13.5px;line-height:1.55}' +
+    '.nt-src-body table{border-collapse:collapse;margin-top:4px;font-size:12.5px}' +
+    '.nt-src-body th,.nt-src-body td{padding:2px 10px 2px 0;text-align:left;border-bottom:1px solid #f1f5f9;vertical-align:top}' +
+    '.nt-src-body th{color:#64748b;font-weight:500}.nt-src-body td.n{text-align:right;font-variant-numeric:tabular-nums}' +
+    '.nt-src-body .about{color:#475569}' +
+    '@media print{.nt-src-off,.nt-src-toggle{display:none !important}}' +
     '@media print{.nt-med-off,.nt-med-toggle{display:none !important}.nt-edit,.nt-tool,.nt-toolbar,.nt-banner,.nt-panel,.nt-ev-panel,.nt-ev-tip{display:none !important}' +
     '#nt-print-3d.nt-ready{display:block !important}#explorer3d-print-img.nt-hide{display:none !important}}';
   document.head.appendChild(css);
@@ -1302,8 +1312,61 @@
     });
   }
   function exportHref() {
-    var a = document.getElementById('nt-export-btn');
-    if (a && URLS.export) a.href = URLS.export + (showMed ? '' : '?medians=0');
+    var a = document.getElementById('nt-export-btn'), q = [];
+    if (!showMed) q.push('medians=0');
+    if (!showSrc) q.push('source=0');
+    if (a && URLS.export) a.href = URLS.export + (q.length ? '?' + q.join('&') : '');
+  }
+
+  // ---------------------------------------------------------------- experiment and data source (0.1.30)
+  // The experiment's name under the report's title, and a "Data source" section first in the Report tab:
+  // the annotation sets the run clustered (what made each: algorithm and checkpoint, QC corrections of,
+  // clone of), the ABF files, each with its number of events in this run. "Show" off hides the section and
+  // leaves it out of Save as PDF and Download HTML (the experiment's name stays).
+  var SRC_KEY = 'nanotag-show-source', showSrc = true;
+  try { showSrc = window.localStorage.getItem(SRC_KEY) !== '0'; } catch (e) {}
+  function escH(x) { return String(x == null ? '' : x).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+  function experimentHead() {
+    var src = R.source || {}, name = src.experiment || R.experiment;
+    var h1 = document.querySelector('h1');
+    if (!name || !h1 || document.querySelector('.nt-exp-head')) return;
+    var d = document.createElement('div');
+    d.className = 'nt-exp-head';
+    d.innerHTML = '<span class="l">Experiment</span>' + escH(name) +
+      (src.other_experiments && src.other_experiments.length ? ' <span class="o">and ' + src.other_experiments.map(escH).join(', ') + '</span>' : '');
+    h1.parentNode.insertBefore(d, h1.nextSibling);
+  }
+  function sourceSection() {
+    var src = R.source, host = document.getElementById('tab-report');
+    if (!src || !host) return;
+    var sec = document.createElement('div');
+    sec.className = 'nt-src';
+    var many = src.sets.length > 1;
+    var h = '<h2>Data source<label class="nt-src-toggle" title="Untick to hide this section; it is then also left out of Save as PDF' +
+      (EXPORT ? '.' : ' and of Download HTML.') + '"><input type="checkbox" class="nt-src-show"> Show</label></h2>' +
+      '<div class="card nt-src-body"><div><b>Annotation set' + (many ? 's' : '') + '</b> (' + src.n + ' events clustered)</div><ul style="margin:2px 0 6px 18px;padding:0">' +
+      src.sets.map(function (x) {
+        return '<li><b>' + escH(x.name) + '</b>' + (x.about ? ' <span class="about">(' + escH(x.about) + ')</span>' : '') +
+          ' · ' + x.n + ' events' + (x.experiment && x.experiment !== src.experiment ? ' · experiment ' + escH(x.experiment) : '') + '</li>';
+      }).join('') + '</ul>' +
+      (src.conditions && src.conditions.length ? '<div>Conditions clustered: <b>' + src.conditions.map(escH).join(', ') + '</b></div>' : '') +
+      '<div style="margin-top:4px"><b>Files</b> (' + src.files.length + ')</div><table><tr><th>ABF file</th><th>Condition</th><th>Events</th>' +
+      (many ? '<th>Set</th>' : '') + '</tr>' +
+      src.files.map(function (f) {
+        return '<tr><td>' + escH(f.file) + '</td><td>' + escH(f.condition || '') + '</td><td class="n">' + f.n + '</td>' +
+          (many ? '<td>' + f.sets.map(escH).join(', ') + '</td>' : '') + '</tr>';
+      }).join('') + '</table></div>';
+    sec.innerHTML = h;
+    host.insertBefore(sec, host.firstChild);
+    var cb = sec.querySelector('.nt-src-show'), body = sec.querySelector('.nt-src-body');
+    function apply() { sec.classList.toggle('nt-src-off', !showSrc); body.style.display = showSrc ? '' : 'none'; }
+    cb.checked = showSrc;
+    cb.onchange = function () {
+      showSrc = cb.checked;
+      try { window.localStorage.setItem(SRC_KEY, showSrc ? '1' : '0'); } catch (e) {}
+      apply(); exportHref();
+    };
+    apply();
   }
   function setupMedians() {
     medSection('tab-report', function () { return VK; }, 'report');
@@ -1456,6 +1519,7 @@
   }
   function start() {
     markSample();
+    experimentHead(); sourceSection();
     if (!EXPORT) reportTools();
     exploreTools(); chosenBanner(); exportButton(); setupMedians();
     setupEventPanel('explorer3d'); setupEventPanel('exploreK3d');

@@ -889,6 +889,59 @@ def cluster_medians(run, k):
     return out
 
 
+def run_source(run):
+    """Where a run's events came from (0.1.30): its experiment, the annotation sets (with what made them:
+    algorithm and checkpoint, QC corrections of / clone of) and the ABF files, each with the number of the
+    run's events, and the conditions the run was limited to. From the events the run clustered (its labels),
+    so the numbers are those of the report."""
+    with db() as con:
+        ids = [r["event_id"] for r in rows(con, "SELECT event_id FROM cluster_labels WHERE run_id=?", (run["id"],))]
+        exp = one(con, "SELECT id, name FROM experiments WHERE id=?", (run["experiment_id"],))
+        per = []
+        for k in range(0, len(ids), 900):
+            part = ids[k:k + 900]
+            per += rows(con, f"""SELECT e.set_id, r.file_name, r.condition, r.experiment_id, COUNT(*) AS n
+                                 FROM events e JOIN recordings r ON r.id=e.recording_id
+                                 WHERE e.id IN ({','.join('?' * len(part))}) GROUP BY e.set_id, r.id""", part)
+        set_ids = [int(x) for x in jload(run["set_ids_json"], [])]
+        sets = {r["id"]: r for r in rows(con, f"SELECT * FROM annotation_sets WHERE id IN "
+                                              f"({','.join('?' * len(set_ids)) or 'NULL'})", set_ids)}
+        exps = {r["id"]: r["name"] for r in rows(con, "SELECT id, name FROM experiments")}
+    n_set = {}
+    files = {}
+    for r in per:
+        n_set[r["set_id"]] = n_set.get(r["set_id"], 0) + r["n"]
+        f = files.setdefault(r["file_name"], {"file": r["file_name"], "condition": r["condition"], "n": 0, "sets": []})
+        f["n"] += r["n"]
+        if r["set_id"] not in f["sets"]:
+            f["sets"].append(r["set_id"])
+    out_sets = []
+    for sid in set_ids:
+        s = sets.get(sid)
+        src = jload(s.get("source_json"), {}) if s else {}
+        src = src or {}
+        about = []
+        if s and s["kind"] == "nn":
+            about.append(" · ".join(x for x in ((src.get("algorithm") or "NN1"),
+                                                src.get("model_file") or (src.get("model") and src["model"] + ".pt")) if x))
+        elif s:
+            about.append({"import": "imported", "manual": "tagged by hand"}.get(s["kind"], s["kind"]))
+        if s and s.get("qc_of_set_id") is not None:
+            o = sets.get(s["qc_of_set_id"])
+            about.append("QC corrections of " + (o["name"] if o else (src.get("qc_of_name") or "a deleted set")))
+        if src.get("cloned_from_name") and not (s and s.get("qc_of_set_id") is not None):
+            about.append("clone of " + src["cloned_from_name"])
+        out_sets.append({"id": sid, "name": s["name"] if s else f"set {sid} (deleted)", "about": "; ".join(about),
+                         "experiment": exps.get(s["experiment_id"]) if s else None, "n": n_set.get(sid, 0)})
+    p = jload(run.get("params_json"), {}) or {}
+    fl = sorted(files.values(), key=lambda f: f["file"].lower())
+    other = sorted({exps.get(r["experiment_id"]) for r in per if r["experiment_id"] != run["experiment_id"]} - {None})
+    return {"experiment": exp["name"] if exp else None, "other_experiments": other, "sets": out_sets,
+            "files": [{"file": f["file"], "condition": f["condition"], "n": f["n"],
+                       "sets": [x["name"] for x in out_sets if x["id"] in f["sets"]]} for f in fl],
+            "n": len(ids), "conditions": sorted(p.get("conditions") or [])}
+
+
 def sweep_ks(run):
     """The K values whose clusters are known for this run (every K of its sweep, else the recommended K)."""
     try:

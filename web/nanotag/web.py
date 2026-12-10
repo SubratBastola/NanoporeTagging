@@ -409,8 +409,11 @@ def _register_routes(app):
             runs = [r for r in rows(con, "SELECT * FROM cluster_runs WHERE status='done' ORDER BY created_at DESC, id DESC")
                     if r["experiment_id"] in exps]
         sus = QC.run_suspicious(runs)
+        with db() as con:
+            set_names = {x["id"]: x["name"] for x in rows(con, "SELECT id, name FROM annotation_sets")}
         for r in runs:
             r["experiment"] = exps[r["experiment_id"]]["name"]
+            r["set_names"] = [set_names.get(int(x), f"set {x} (deleted)") for x in jload(r["set_ids_json"], [])]
             r["suspicious"], r["suspicious_red"] = sus.get(r["id"], (0, 0))
             sets = jload(r["set_ids_json"], []) or [None]
             r["qc_url"] = (url_for("qc_page", exp_id=r["experiment_id"], set=sets[0], run=r["id"], k=r["final_k"],
@@ -1649,6 +1652,11 @@ def _register_routes(app):
                                     else url_for("cluster_export", run_id=rid)),
                          "qc": url_for("qc_page", exp_id=run["experiment_id"])},
                 "qc_set": (jload(run["set_ids_json"], []) or [None])[0]}
+        try:
+            boot["source"] = RV.run_source(run)
+        except Exception:           # noqa: BLE001
+            app.logger.exception("run %s: data source", rid)
+            boot["source"] = None
         return boot
 
     def _serve_report(run, view):
@@ -1686,20 +1694,21 @@ def _register_routes(app):
                             f"{_html.escape(str(e))}.</p>", status=409, mimetype="text/html")
         return _serve_report(run, _report_view(run, k))
 
-    def _export_doc(run, view, medians=True):
+    def _export_doc(run, view, medians=True, source=True):
         """The report at this view as one HTML file for people without an account (report_export);
-        medians=False leaves out the Cluster median properties section."""
+        medians=False leaves out the Cluster median properties section, source=False the Data source
+        section (annotation sets and files)."""
         from . import report_export
         if not Path(view["report"]).exists():
             abort(404)
         script = (Path(app.static_folder) / "report_names.js").read_text(encoding="utf-8")
-        return report_export.cached(run, view, _report_boot(run, view), script, medians=medians)
+        return report_export.cached(run, view, _report_boot(run, view), script, medians=medians, source=source)
 
     def _export_name(run, view):
         return f"{_download_name(run['name'])}_report_K{view['k']}{'-chosen' if view['chosen'] else ''}.html"
 
     def _send_export(run, view):
-        doc = _export_doc(run, view, medians=request.args.get("medians") != "0")
+        doc = _export_doc(run, view, medians=request.args.get("medians") != "0", source=request.args.get("source") != "0")
         return Response(doc, mimetype="text/html", headers={
             "Content-Disposition": f'attachment; filename="{_export_name(run, view)}"'})
 
