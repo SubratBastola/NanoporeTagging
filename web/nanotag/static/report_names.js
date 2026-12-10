@@ -85,6 +85,8 @@
     '.nt-med-table th,.nt-med-table td{border-bottom:1px solid #f1f5f9;padding:2px 4px;text-align:left}' +
     '.nt-med-table td:last-child,.nt-med-table th:last-child{text-align:right;font-variant-numeric:tabular-nums}' +
     '.nt-med-all-box{margin-top:2px}' +
+    '.nt-med-qc{margin:2px 0 8px}.nt-med-qcl{font-weight:400;font-size:11.5px;margin-left:6px;white-space:nowrap}' +
+    '@media print{.nt-med-qc,.nt-med-qcl{display:none !important}}' +
     '.nt-med-exh{font-size:11.5px;color:#374151;margin-top:6px}' +
     '.nt-ev-tip{color:#6b7280;font-size:12.5px;text-align:center;margin:4px 0 2px}' +
     '.nt-ev-panel label.nt-ev-ll{display:block;margin-bottom:4px}' +
@@ -1212,9 +1214,20 @@
     });
   }
   function fmtV(v) { return (v === null || v === undefined) ? '-' : String(parseFloat(Number(v).toPrecision(4))); }
+  function qcUrl(k, c) {
+    if (EXPORT || !URLS.qc || !R.qc_set) return null;
+    return URLS.qc + '?set=' + R.qc_set + '&run=' + R.run_id + '&k=' + k + (c == null ? '' : '&cluster=' + c);
+  }
   function fillMed(st, d) {
     var k = d.k, B = st.body;
     B.innerHTML = '';
+    var qa = qcUrl(k, null);
+    if (qa) {
+      var q = document.createElement('div'); q.className = 'nt-med-qc';
+      q.innerHTML = '<a class="nt-tool" target="_blank" href="' + qa + '" title="Open quality control on this run\u2019s events: ' +
+        'flagged ones first, then the events farthest from their cluster\u2019s median">🔍 Send to QC: all clusters at K = ' + k + '</a>';
+      B.appendChild(q);
+    }
     var note = document.createElement('div'); note.className = 'nt-note';
     note.textContent = 'K = ' + k + '. Each radar shows the median rank of every feature among all ' + d.n +
       ' events of the run (centre lowest, edge highest). The example under it is the cluster’s most typical ' +
@@ -1239,6 +1252,9 @@
       var t = document.createElement('div'); t.className = 'nt-med-title';
       t.innerHTML = '<span class="nt-dot" style="background:' + colorOf(k, c.c) + '"></span>' +
         esc(label(k, c.c)).replace(/\n/g, '<br>') + ' <span class="nt-med-n">n=' + c.n + ' (' + c.pct + '%)</span>';
+      var qc = qcUrl(k, c.c);
+      if (qc) t.innerHTML += ' <a class="nt-med-qcl" target="_blank" href="' + qc + '" title="Open quality control on this cluster: ' +
+        'flagged events first, then the ones farthest from its median">🔍 Send to QC</a>';
       card.appendChild(t);
       var rc = document.createElement('canvas'); card.appendChild(rc);
       radarOn(rc, 290, 250, d.features, [{vals: c.rank, color: colorOf(k, c.c), fill: true}]);

@@ -169,12 +169,16 @@ def update_event(event_id, fields, expected_version, user):
             raise ConflictError(f"This event was changed by {cur['updated_by']} — reloaded the latest version.")
         sets = ", ".join(f"{k}=?" for k in fields)
         extra = ", derived_json=NULL" if LANDMARK_FIELDS & set(fields) else ""
+        unsuppress = bool(LANDMARK_FIELDS & set(fields)) and bool(cur["suppressed"] if "suppressed" in cur else 0)
+        if unsuppress:                      # editing a suppressed event puts it back into clustering
+            extra += ", suppressed=0, suppress_reason=NULL"
         con.execute(f"UPDATE events SET {sets}{extra}, version=version+1, updated_by=?, updated_at=? WHERE id=?",
                     list(fields.values()) + [user, t, event_id])
         con.execute("INSERT INTO event_history(event_id, set_id, action, username, at, before_json, after_json) "
                     "VALUES (?,?,?,?,?,?,?)",
                     (event_id, cur["set_id"], "update", user, t,
-                     jdump({k: cur[k] for k in fields}), jdump(fields)))
+                     jdump({k: cur[k] for k in fields} | ({"suppressed": 1} if unsuppress else {})),
+                     jdump(fields | ({"suppressed": 0} if unsuppress else {}))))
         _bump(con, cur["set_id"])
         return one(con, "SELECT * FROM events WHERE id=?", (event_id,))
 
@@ -195,6 +199,47 @@ def delete_events(event_ids, user):
             _bump(con, cur["set_id"])
             n += 1
     return n
+
+
+# ------------------------------------------------------------------ quality control (schema v5)
+def set_suppressed(event_ids, suppressed, user, reason=None):
+    """Leave events out of clustering (or put them back). They stay in the set, the Tagger and exports."""
+    return _set_state(event_ids, user, "suppress" if suppressed else "unsuppress",
+                      {"suppressed": 1 if suppressed else 0,
+                       "suppress_reason": (reason or None) if suppressed else None})
+
+
+def set_marked(event_ids, marked, user, note=None):
+    """Mark events as needing a proper fix, with a note (or clear the mark)."""
+    return _set_state(event_ids, user, "mark" if marked else "unmark",
+                      {"marked": 1 if marked else 0, "mark_note": (note or None) if marked else None})
+
+
+def _set_state(event_ids, user, action, vals):
+    t = now()
+    n = 0
+    with db() as con, tx(con):
+        for eid in event_ids:
+            cur = one(con, "SELECT * FROM events WHERE id=? AND deleted=0", (int(eid),))
+            if cur is None:
+                continue
+            if all(cur.get(k) == v for k, v in vals.items()):
+                continue
+            con.execute(f"UPDATE events SET {', '.join(f'{k}=?' for k in vals)} WHERE id=?",
+                        list(vals.values()) + [int(eid)])
+            con.execute("INSERT INTO event_history(event_id, set_id, action, username, at, before_json, after_json) "
+                        "VALUES (?,?,?,?,?,?,?)", (int(eid), cur["set_id"], action, user, t,
+                                                   jdump({k: cur.get(k) for k in vals}), jdump(vals)))
+            _bump(con, cur["set_id"])
+            n += 1
+    return n
+
+
+def set_reviewed(event_id, user):
+    """Seen in the QC view (no history entry: it changes nothing about the event)."""
+    with db() as con, tx(con):
+        con.execute("UPDATE events SET reviewed_by=?, reviewed_at=? WHERE id=? AND deleted=0",
+                    (user, now(), int(event_id)))
 
 
 def history(set_id):

@@ -8,6 +8,7 @@
   <a href="#recordings" data-go="recordings" data-focus="add">➕ Add ABF files</a>
   <a href="#annotations" data-go="annotations" data-focus="import">📄 Import event CSV</a>
   {% if first_ready and sets %}<a href="/tagger/?rec={{ first_ready[0].id }}&set={{ sets[0].id }}">🏷 Open Tagger</a>{% endif %}
+  {% if sets %}<a href="{{ url_for('qc_page', exp_id=exp.id) }}">🔍 Quality control</a>{% endif %}
   <a href="#nn" data-go="nn">🧠 Run neural network</a>
   <a href="#clustering" data-go="clustering">📊 Run clustering</a>
   <a href="#export" data-go="export">⬇ Export CSV / results</a>
@@ -151,7 +152,9 @@
         <form action="/tagger/" method="get" class="row">
           <input type="hidden" name="set" value="{{ s.id }}">
           <select name="rec">{% for r in first_ready %}<option value="{{ r.id }}">{{ r.file_name }}</option>{% endfor %}</select>
-          <button class="primary">🏷 Tagger</button></form>{% else %}<span class="muted small">no ready recordings</span>{% endif %}</td>
+          <button class="primary">🏷 Tagger</button></form>{% else %}<span class="muted small">no ready recordings</span>{% endif %}
+        {% if s.n_events %}<a class="btn small" style="margin-top:4px" href="{{ url_for('qc_page', exp_id=exp.id, set=s.id) }}"
+           title="Check every event of this set, suspicious ones first; fix, suppress (leave out of clustering) or mark them">🔍 Quality control</a>{% endif %}</td>
       <td class="small">
         <a class="btn small" href="{{ url_for('set_export', set_id=s.id, fmt='csv') }}">CSV</a>
         <a class="btn small" href="{{ url_for('set_export', set_id=s.id, fmt='xlsx') }}">XLSX</a>

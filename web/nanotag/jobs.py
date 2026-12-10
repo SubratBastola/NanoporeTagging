@@ -430,6 +430,10 @@ def job_cluster(params, ctx, job):
                                              "WHERE experiment_id=?", (s["experiment_id"],))}
             exp = one(con, "SELECT name FROM experiments WHERE id=?", (s["experiment_id"],))
         evs = A.list_events(sid)
+        supp = [e for e in evs if e.get("suppressed")]
+        if supp:
+            ctx.log(f"Set '{s['name']}': {len(supp)} suppressed event(s) left out (quality control)")
+            evs = [e for e in evs if not e.get("suppressed")]
         by_rec = {}
         for e in evs:
             by_rec.setdefault(e["recording_id"], []).append(e)

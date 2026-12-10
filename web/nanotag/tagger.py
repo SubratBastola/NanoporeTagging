@@ -57,7 +57,7 @@ SIDE_A = {"display": "block", "color": "#cbd5e1", "padding": "7px 10px", "border
           "textDecoration": "none", "fontWeight": 500, "marginBottom": "2px"}
 # Table columns, in display order. Columns that are empty for every row are hidden, so a set that only
 # has event windows (e.g. imported window CSVs) shows its windows instead of a row of blank landmark columns.
-TABLE_COLS = ["event_id", "file", "status", "window_start", "window_end", "event_start (s)", "event_plateau",
+TABLE_COLS = ["event_id", "file", "status", "suppressed", "window_start", "window_end", "event_start (s)", "event_plateau",
               "event_end (s)", "duration", "OSC", "RefOSC", "entry spike", "exit spike", "notes", "created_by",
               "updated_by"]
 ALWAYS_COLS = {"event_id", "status", "notes"}
@@ -472,6 +472,20 @@ def build_figure(ctx, segs, events, window, zoom, click, visible, mode, sel, lon
                 fig.add_trace(go.Bar(x=xs, width=ws, base=[lo - big] * len(xs), y=[(hi - lo) + 2 * big] * len(xs),
                                      yaxis=f"y{axis_of[ch]}", marker=dict(color="rgba(128,0,128,0.11)", line_width=0),
                                      hoverinfo="skip", showlegend=False, name="windows"))
+    supp = [_ev_span(e) for e in shown if e.get("suppressed")]
+    supp = [(a, max(b, a + 1e-3)) for a, b in supp if a is not None]
+    if supp:
+        # quality control: suppressed events (left out of clustering) hatched gray, one bar trace per axis
+        xs = [(a + b) / 2 for a, b in supp]
+        ws = [b - a for a, b in supp]
+        for ch in order:
+            lo, hi = y_ranges[ch]
+            big = (hi - lo) * 1000 or 1.0
+            fig.add_trace(go.Bar(x=xs, width=ws, base=[lo - big] * len(xs), y=[(hi - lo) + 2 * big] * len(xs),
+                                 yaxis=f"y{axis_of[ch]}", hoverinfo="skip", showlegend=False, name="suppressed",
+                                 marker=dict(color="rgba(107,114,128,0.10)", line_width=0,
+                                             pattern=dict(shape="/", fgcolor="rgba(75,85,99,0.55)", size=9,
+                                                          solidity=0.22))))
     if allf:
         if sel_ev is not None and _ev_span(sel_ev)[0] is not None and clusters is not None:
             # cluster view: outline the selected event so its cluster color stays visible
@@ -566,6 +580,8 @@ def table_rows(ctx, events, file_labels=None):
     for e, r in zip(events, lr):
         row = {c: r.get(c) for c in TABLE_COLS if c in r}
         row["status"] = _status(e)
+        if e.get("suppressed"):         # quality control: left out of clustering
+            row["suppressed"] = "suppressed" + (f" ({e['suppress_reason']})" if e.get("suppress_reason") else "")
         if file_labels:
             row["file"] = file_labels.get(e["recording_id"], "?")
         for c in ("event_start (s)", "event_plateau", "event_end (s)", "window_start", "window_end", "duration"):
@@ -968,10 +984,12 @@ def init_tagger(server, viewer=False):
                           html.Button("Auto", id="y-auto", style=btn), html.Button("All auto", id="y-all")],
                          style={"marginTop": "4px"}),
                 dcc.Checklist(id="opts", inputStyle={"marginRight": "4px"}, labelStyle={"display": "block"},
-                              style={"marginTop": "8px"}, value=[],
+                              style={"marginTop": "8px"}, value=["supp"],
                               options=[{"label": "Fit to screen (auto-Y on pan/zoom)", "value": "fit"},
                                        {"label": "Show long labels", "value": "long"},
-                                       {"label": "Color markers by author", "value": "author"}]),
+                                       {"label": "Color markers by author", "value": "author"},
+                                       {"label": "Show suppressed events (hatched; left out of clustering)",
+                                        "value": "supp"}]),
                 html.Div("Detail points per channel", style={"fontWeight": 700, "marginTop": "8px"}),
                 dcc.Dropdown(id="budget", clearable=False, value=8000,
                              options=[{"label": f"{v:,}", "value": v} for v in (2000, 8000, 20000, 60000)]),
@@ -1040,6 +1058,9 @@ def init_tagger(server, viewer=False):
                                 "textOverflow": "ellipsis"},
                     style_header={"fontWeight": 600}),
                 html.Div([html.Button("Delete selected", id="del-row", style=btn, **ro),
+                          html.Button("Suppress / un-suppress selected", id="supp-row", style=btn, **ro,
+                                      title="Leave the selected event out of clustering, or put it back. Moving "
+                                            "one of its points also puts it back."),
                           html.Button("Export this recording (CSV)", id="export")], style={"marginTop": "6px"}),
             ], id="side", style={"flex": "0 0 520px", "padding": "8px", "borderLeft": "1px solid #eee"}),
         ], style={"display": "flex", "alignItems": "stretch"}),
@@ -1255,6 +1276,8 @@ def init_tagger(server, viewer=False):
         opts = opts or []
         segs = segments(ctx, allf)
         evs = view_events(ctx, segs, allf, events)
+        if "supp" not in opts:
+            evs = [e for e in evs if not e.get("suppressed")]
         extra = {}
         if viewer:
             extra["lm_limit"] = CLUSTER_LANDMARKS
@@ -1724,6 +1747,27 @@ def init_tagger(server, viewer=False):
         A.delete_events([sel], current_user.username)
         evs, rev = _reload(ctx)
         return evs, rev, "Deleted selected event.", None
+
+    @(_skip if viewer else app.callback(
+        Output("events", "data", allow_duplicate=True), Output("rev", "data", allow_duplicate=True),
+        Output("msg", "children", allow_duplicate=True),
+        Input("supp-row", "n_clicks"), State("sel", "data"), State("ctx", "data"),
+        prevent_initial_call=True))
+    def suppress_row(n, sel, ctx):
+        """Quality control: leave the selected event out of clustering, or put it back."""
+        if not sel:
+            return no_update, no_update, "No row selected."
+        err = _guard(ctx)
+        if err:
+            return no_update, no_update, _red(err)
+        ev = A.get_event(sel)
+        if ev is None or ev["set_id"] != ctx["set_id"] or ev["deleted"]:
+            return no_update, no_update, "That event is not in this set."
+        on = not ev.get("suppressed")
+        A.set_suppressed([sel], on, current_user.username)
+        evs, rev = _reload(ctx)
+        return evs, rev, ("Suppressed: the event is left out of clustering (it stays in the set and exports)." if on
+                          else "Un-suppressed: the event is back in clustering.")
 
     @(_skip if viewer else app.callback(
         Output("events", "data", allow_duplicate=True), Output("rev", "data", allow_duplicate=True),

@@ -20,6 +20,7 @@ from flask_login import LoginManager, current_user, login_required, login_user, 
 
 from . import annotations as A
 from . import auth, deletion, folder_import, jobs, legacy, naming, store
+from . import qc as QC
 from .config import cfg
 from .db import EVENT_FIELDS, db, jdump, jload, migrate, now, one, rows, tx
 
@@ -1043,6 +1044,165 @@ def _register_routes(app):
         flash(f"Clustering queued: {', '.join(queued)}.", "ok")
         return back()
 
+    # ---------------------------------------------------------------- quality control (qc.py)
+    def _qc_event(event_id, edit=False):
+        e = A.get_event(event_id)
+        if e is None or e["deleted"]:
+            abort(404)
+        s = get_set_or_404(e["set_id"], edit=edit)
+        return e, s
+
+    def _qc_run(run_id, set_id):
+        """The run behind a "Send to QC" link, if it clustered this set."""
+        if not run_id:
+            return None
+        run = _run_or_404(int(run_id))
+        if run["status"] != "done" or int(set_id) not in [int(x) for x in jload(run["set_ids_json"], [])]:
+            return None
+        return run
+
+    @app.get("/experiments/<int:exp_id>/qc")
+    def qc_page(exp_id):
+        exp = get_exp_or_404(exp_id)
+        sets = A.list_sets(exp_id)
+        if not sets:
+            flash("This experiment has no annotation sets to check yet.", "warn")
+            return redirect(url_for("experiment", exp_id=exp_id))
+        # default: the newest NN set with events, else the newest set with events
+        ranked = sorted(sets, key=lambda x: (bool(x["n_events"]), x["kind"] == "nn", x["created_at"] or 0), reverse=True)
+        sid = request.args.get("set", type=int) or ranked[0]["id"]
+        s = next((x for x in sets if x["id"] == sid), None)
+        if s is None:
+            abort(404)
+        run_id = request.args.get("run", type=int)
+        run = _qc_run(run_id, sid) if run_id else None
+        with db() as con:
+            runs = rows(con, "SELECT id, name, final_k, set_ids_json FROM cluster_runs WHERE experiment_id=? "
+                             "AND status='done' ORDER BY id DESC", (exp_id,))
+        runs = [r for r in runs if sid in [int(x) for x in jload(r["set_ids_json"], [])]]
+        boot = {"exp": {"id": exp_id, "name": exp["name"]}, "set": {"id": sid, "name": s["name"]},
+                "sets": [{"id": x["id"], "name": x["name"], "n": x["n_events"]} for x in sets],
+                "can_edit": auth.can_edit_set(current_user, s),
+                "run": {"id": run["id"], "name": run["name"]} if run else None,
+                "k": request.args.get("k", type=int) if run else None,
+                "cluster": request.args.get("cluster", type=int) if run else None,
+                "runs": [{"id": r["id"], "name": r["name"], "k": r["final_k"]} for r in runs],
+                "rules": QC.QC_RULES,
+                "urls": {"events": url_for("api_qc_events", set_id=sid), "thumbs": url_for("api_qc_thumbs", set_id=sid),
+                         "event": url_for("api_qc_event", event_id=0)[:-1], "page": url_for("qc_page", exp_id=exp_id)}}
+        return render_template("qc.html", exp=exp, s=s, boot=json.dumps(boot).replace("</", "<\\/"))
+
+    @app.get("/api/qc/sets/<int:set_id>/events")
+    def api_qc_events(set_id):
+        s = get_set_or_404(set_id)
+        run = _qc_run(request.args.get("run", type=int), set_id)
+        k = cv = None
+        if run is not None:
+            from . import cluster_view as CV
+            k = request.args.get("k", type=int) or int(run["final_k"])
+            cv = CV.info(run["id"], k)
+            if cv is None or cv.get("error"):
+                return jsonify({"error": (cv or {}).get("error", "run not available")}), 409
+        try:
+            evs = QC.event_list(set_id, run, k)
+        except Exception as e:      # noqa: BLE001
+            app.logger.exception("QC list for set %s failed", set_id)
+            return jsonify({"error": str(e)}), 500
+        return jsonify({"set": {"id": s["id"], "name": s["name"], "formula": s["formula"]}, "events": evs,
+                        "can_edit": auth.can_edit_set(current_user, s),
+                        "run": None if cv is None else {"id": run["id"], "name": run["name"], "k": k,
+                                                        "colors": cv["colors"], "display": cv["display"],
+                                                        "report": cv["report"]}})
+
+    @app.get("/api/qc/sets/<int:set_id>/thumbs")
+    def api_qc_thumbs(set_id):
+        get_set_or_404(set_id)
+        ids = [int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()][:80]
+        out = {}
+        for eid in ids:
+            e = A.get_event(eid)
+            if e is None or e["set_id"] != set_id or e["deleted"]:
+                continue
+            try:
+                tr = QC.trace(e, points=220, compact=True)
+            except Exception as ex:     # noqa: BLE001
+                app.logger.warning("QC thumb for event %s failed: %s", eid, ex)
+                tr = None
+            out[str(eid)] = {"trace": tr, "times": {f: QC._num(e.get(f)) for f in QC.MOVABLE}}
+        return jsonify(out)
+
+    @app.get("/api/qc/events/<int:event_id>")
+    def api_qc_event(event_id):
+        e, s = _qc_event(event_id)
+        t0, t1 = request.args.get("t0", type=float), request.args.get("t1", type=float)
+        try:
+            tr = QC.trace(e, t0, t1, points=min(4000, max(400, request.args.get("pts", 1800, type=int))))
+        except Exception as ex:     # noqa: BLE001
+            app.logger.warning("QC trace for event %s failed: %s", event_id, ex)
+            tr = None
+        if t0 is not None and t1 is not None:
+            return jsonify({"trace": tr})
+        return jsonify({"event": QC.event_detail(e, s["formula"]), "trace": tr,
+                        "tagger": f"/tagger/?rec={e['recording_id']}&set={e['set_id']}&ev={e['id']}"})
+
+    def _qc_body():
+        d = request.get_json(silent=True)
+        if not isinstance(d, dict):
+            abort(400)
+        return d
+
+    @app.post("/api/qc/events/<int:event_id>/preview")
+    def api_qc_preview(event_id):
+        e, s = _qc_event(event_id)
+        return jsonify(QC.preview(e, _qc_body().get("times") or {}, s["formula"]))
+
+    @app.post("/api/qc/events/<int:event_id>/save")
+    def api_qc_save(event_id):
+        e, s = _qc_event(event_id, edit=True)
+        d = _qc_body()
+        try:
+            ev, changed = QC.save(e, d.get("times") or {}, d.get("version"), current_user.username, s["formula"])
+        except A.ConflictError as ex:
+            return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(event_id), s["formula"])}), 409
+        return jsonify({"event": ev, "changed": changed})
+
+    @app.post("/api/qc/events/<int:event_id>/revert")
+    def api_qc_revert(event_id):
+        """Put the event back as it was when it was opened in the editor (a new edit in the history)."""
+        e, s = _qc_event(event_id, edit=True)
+        d = _qc_body()
+        allowed = set(QC.MOVABLE) | {v for f in QC.OPT_VAL.values() for v in f} | set(QC.ELEC_VAL.values())
+        fields = {k: v for k, v in (d.get("fields") or {}).items() if k in allowed and e.get(k) != v}
+        try:
+            if fields:
+                A.update_event(event_id, fields, d.get("version"), current_user.username)
+        except A.ConflictError as ex:
+            return jsonify({"error": str(ex), "event": QC.event_detail(A.get_event(event_id), s["formula"])}), 409
+        st = d.get("state") or {}
+        if "suppressed" in st:
+            A.set_suppressed([event_id], bool(st["suppressed"]), current_user.username, st.get("suppress_reason"))
+        if "marked" in st:
+            A.set_marked([event_id], bool(st["marked"]), current_user.username, st.get("mark_note"))
+        return jsonify({"event": QC.event_detail(A.get_event(event_id), s["formula"])})
+
+    @app.post("/api/qc/events/<int:event_id>/state")
+    def api_qc_state(event_id):
+        e, s = _qc_event(event_id, edit=True)
+        d = _qc_body()
+        if "suppressed" in d:
+            A.set_suppressed([event_id], bool(d["suppressed"]), current_user.username, (d.get("reason") or "")[:200])
+        if "marked" in d:
+            A.set_marked([event_id], bool(d["marked"]), current_user.username, (d.get("note") or "")[:500])
+        if d.get("reviewed"):
+            A.set_reviewed(event_id, current_user.username)
+        return jsonify({"event": QC.event_detail(A.get_event(event_id), s["formula"])})
+
+    @app.post("/api/qc/events/<int:event_id>/delete")
+    def api_qc_delete(event_id):
+        e, s = _qc_event(event_id, edit=True)
+        n = A.delete_events([event_id], current_user.username)
+        return jsonify({"deleted": n})
+
     def _run_or_404(run_id):
         with db() as con:
             run = one(con, "SELECT * FROM cluster_runs WHERE id=?", (run_id,))
@@ -1125,7 +1285,9 @@ def _register_routes(app):
                          "labels": (url_for("cluster_k_labels_csv", run_id=rid, k=k) if view["chosen"]
                                     else url_for("cluster_labels_csv", run_id=rid)),
                          "export": (url_for("cluster_k_export", run_id=rid, k=k) if view["chosen"]
-                                    else url_for("cluster_export", run_id=rid))}}
+                                    else url_for("cluster_export", run_id=rid)),
+                         "qc": url_for("qc_page", exp_id=run["experiment_id"])},
+                "qc_set": (jload(run["set_ids_json"], []) or [None])[0]}
         return boot
 
     def _serve_report(run, view):

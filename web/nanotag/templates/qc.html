@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}QC · {{ s.name }}{% endblock %}
+{% block sidenav %}
+<div class="sidetools">
+  <div class="ttl">This experiment<b>{{ exp.name }}</b></div>
+  <a href="{{ url_for('experiment', exp_id=exp.id) }}#annotations">↩ Experiment page</a>
+</div>
+{% endblock %}
+{% block content %}
+<style>
+  .qc-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 10px}
+  .qc-bar label{font-size:13px;color:#374151}
+  .qc-bar select{font-size:13px;padding:3px 6px}
+  .qc-prog{font-size:13px;color:#374151;margin:4px 0 10px}
+  .qc-prog b.red{color:#b91c1c}.qc-prog b.warn{color:#b45309}
+  .qc-rules{font-size:12px;color:#6b7280;margin-bottom:8px}
+  .qc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(244px,1fr));gap:10px}
+  .qc-card{border:2px solid #e5e7eb;border-radius:8px;padding:5px;background:#fff;cursor:pointer;position:relative}
+  .qc-card:hover{box-shadow:0 2px 8px rgba(0,0,0,.12)}
+  .qc-card.red{border-color:#dc2626}.qc-card.warn{border-color:#f59e0b}
+  .qc-card.cur{outline:3px solid #2563eb;outline-offset:1px}
+  .qc-card canvas{display:block;width:230px;height:150px;margin:0 auto}
+  .qc-card .h{font-size:11.5px;color:#111827;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qc-card .f{font-size:11px;min-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qc-card .f.red{color:#b91c1c}.qc-card .f.warn{color:#b45309}
+  .qc-badges{position:absolute;top:24px;right:8px;display:flex;flex-direction:column;gap:2px;align-items:flex-end}
+  .qc-b{font-size:10.5px;padding:0 5px;border-radius:8px;color:#fff;line-height:16px}
+  .qc-b.sup{background:#6b7280}.qc-b.mark{background:#7c3aed}.qc-b.rev{background:#16a34a}
+  .qc-card.sup canvas{opacity:.45}
+  .qc-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:3px;vertical-align:baseline}
+  .qc-more{text-align:center;color:#6b7280;font-size:13px;padding:14px}
+  /* editor */
+  #qc-ed{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:50;display:none}
+  #qc-ed.on{display:block}
+  .qc-ebox{position:absolute;inset:14px 18px;background:#fff;border-radius:10px;display:flex;flex-direction:column;
+           box-shadow:0 10px 40px rgba(0,0,0,.3);overflow:hidden}
+  .qc-ehead{display:flex;align-items:center;gap:12px;padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px}
+  .qc-ehead .t{font-weight:600}.qc-ehead .pos{color:#6b7280;font-size:13px;margin-left:auto}
+  .qc-emain{flex:1;display:flex;min-height:0}
+  .qc-plot{flex:1;position:relative;min-width:0}
+  .qc-plot canvas{position:absolute;inset:0;width:100%;height:100%;cursor:default}
+  .qc-side{width:290px;border-left:1px solid #e5e7eb;padding:10px;overflow:auto;font-size:13px}
+  .qc-side h4{margin:10px 0 4px;font-size:13px}
+  .qc-side table{border-collapse:collapse;width:100%}.qc-side td{padding:2px 4px;border-bottom:1px solid #f1f5f9}
+  .qc-side td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+  .qc-flag{padding:3px 6px;border-radius:6px;margin:3px 0;font-size:12.5px}
+  .qc-flag.red{background:#fee2e2;color:#991b1b}.qc-flag.warn{background:#fef3c7;color:#92400e}
+  .qc-flag.ok{background:#dcfce7;color:#166534}
+  .qc-ebtns{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;border-top:1px solid #e5e7eb}
+  .qc-ebtns button{font-size:13px;padding:6px 11px}
+  .qc-ebtns .sp{flex:1}
+  .qc-ebtns button.dirty{background:#2563eb;color:#fff;border-color:#2563eb}
+  .qc-ebtns button.danger{color:#b91c1c}
+  .qc-ebtns button.armed{background:#b91c1c;color:#fff}
+  .qc-msg{font-size:12.5px;color:#374151;padding:0 12px 6px;min-height:18px}
+  .qc-msg.err{color:#b91c1c}
+  .qc-keys{font-size:11.5px;color:#6b7280;line-height:1.6;margin-top:10px}
+  .qc-keys kbd{border:1px solid #d1d5db;border-radius:3px;padding:0 4px;background:#f9fafb;font-size:11px}
+  .qc-note{width:100%;font-size:12.5px;margin-top:4px}
+</style>
+<div class="small muted"><a href="{{ url_for('experiments') }}">Experiments</a> ›
+  <a href="{{ url_for('experiment', exp_id=exp.id) }}#annotations">{{ exp.name }}</a> ›</div>
+<h1 style="margin-top:2px">Quality control</h1>
+<div class="qc-rules">Every event of the set, the suspicious ones first. Click an event (or press Enter on it) to
+  check and fix it. <span id="qc-rules"></span></div>
+<div class="qc-bar" id="qc-bar"></div>
+<div class="qc-prog" id="qc-prog">Loading…</div>
+<div class="qc-grid" id="qc-grid"></div>
+<div class="qc-more" id="qc-more"></div>
+<div id="qc-ed"></div>
+<script>window.NANOTAG_QC = {{ boot|safe }};</script>
+<script src="{{ asset('qc.js') }}"></script>
+{% endblock %}

@@ -21,6 +21,7 @@
     <tr><td>Import an event / window CSV or XLSX</td><td>Experiment → <b>📄 Import event CSV</b> (Annotations tab) — or pick a file that is already on the server in <a href="{{ url_for('files_page') }}">📁 Files</a></td></tr>
     <tr><td>Tag events</td><td>Experiment → <b>🏷 Open Tagger</b>, or the 🏷 Tagger button next to a recording or an annotation set</td></tr>
     <tr><td>Choose channels / roles</td><td>In the Tagger (left panel), or the Recordings tab of the experiment (defaults: electrical 0, optical 2, opt-ref 3)</td></tr>
+    <tr><td>Check and fix events before clustering</td><td>Experiment → <b>🔍 Quality control</b> (sidebar, or next to a set): every event, suspicious ones first. Click one to drag its points, then Save / Next. <b>Suppress</b> leaves an event out of clustering, <b>Mark</b> notes it for later. From a cluster report: <b>Send to QC</b>.</td></tr>
     <tr><td>Run the neural network</td><td>Experiment → <b>🧠 Run neural network</b> (pick the set with the windows, then Run). The result is a new annotation set.</td></tr>
     <tr><td>Run clustering / see the report</td><td>Experiment → <b>📊 Run clustering</b> → Results → <b>📈 HTML report</b></td></tr>
     <tr><td>Name clusters in a report, give them colors</td><td>In the report's K Breakdown table: <b>✎</b> names a cluster (type <code>\n</code> for a new line), <b>✎²</b> sets its second line; <b>🎨 Reassign colors</b> above the table. Other K values: the same tools in <b>Explore other K</b>.</td></tr>

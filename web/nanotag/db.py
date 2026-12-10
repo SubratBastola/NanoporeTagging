@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from .config import cfg
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS users (
@@ -258,7 +258,18 @@ def migrate(con=None):
                                updated_at REAL,
                                PRIMARY KEY (run_id, k, cluster))""")
             con.execute("PRAGMA user_version=4")
-        # future migrations: if v < 5: ...
+        if v < 5:
+            # v5: quality control. suppressed = left out of clustering (the event stays everywhere else);
+            # marked = "needs a proper fix" with a note; reviewed = seen in the QC view. New columns with
+            # defaults only, so older releases simply ignore them.
+            cols = {r[1] for r in con.execute("PRAGMA table_info(events)")}
+            for name, decl in (("suppressed", "INTEGER NOT NULL DEFAULT 0"), ("suppress_reason", "TEXT"),
+                               ("marked", "INTEGER NOT NULL DEFAULT 0"), ("mark_note", "TEXT"),
+                               ("reviewed_by", "TEXT"), ("reviewed_at", "REAL")):
+                if name not in cols:
+                    con.execute(f"ALTER TABLE events ADD COLUMN {name} {decl}")
+            con.execute("PRAGMA user_version=5")
+        # future migrations: if v < 6: ...
         return con.execute("PRAGMA user_version").fetchone()[0]
     finally:
         if own:

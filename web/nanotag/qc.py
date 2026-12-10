@@ -1,0 +1,243 @@
+"""Quality control of an annotation set: flags, ordering, the signal around an event, saving moved points.
+
+The QC page (web.py: /experiments/<id>/qc) lists every event of a set, suspicious ones first, and opens a
+quick editor on one event. Everything here goes through annotations.py, the same as the Tagger: saving
+moved points is annotations.update_event with the values read from the display store at the new times
+(exactly what the Tagger's guide drags do), so conflict checks ("changed by X"), the edit history and
+"editing un-suppresses" are shared.
+
+Flags (QC_RULES):
+  red      entry spike (E1/E2) in the second half of the event's window
+           exit spike (E3/E4) in the first half of the window
+  warning  landmarks out of order (O1 > O2 > O3 or E1 > E2 > E3 > E4)
+           a landmark outside the window
+           not fully tagged (window only, or some points missing)
+With a clustering run ("Send to QC" from a report) each event also gets its distance from its cluster's
+median (the mean difference of its feature ranks from the cluster's median ranks, 0..1): after the red
+and warning flags, the events farthest from their cluster median come first.
+"""
+import math
+
+import numpy as np
+
+from . import annotations as A
+from . import legacy
+from . import store
+from .db import db, jload, one, rows
+
+OPT = [("O1", "event_start"), ("O2", "event_plateau"), ("O3", "event_end")]
+ELEC = [("E1", "entry_base_t"), ("E2", "entry_peak_t"), ("E3", "exit_peak_t"), ("E4", "exit_base_t")]
+POINTS = OPT + ELEC
+WINDOW = [("W0", "window_start"), ("W1", "window_end")]
+# moving a point re-reads the values under it, like the Tagger's guide drags
+OPT_VAL = {"event_start": ("optical_base", "opticalre_base"), "event_plateau": ("optical_rise", "opticalre_rise"),
+           "event_end": ("optical_end", "opticalre_end")}
+ELEC_VAL = {"entry_base_t": "entry_base", "entry_peak_t": "entry_peak", "exit_peak_t": "exit_peak",
+            "exit_base_t": "exit_base"}
+MOVABLE = [f for _, f in POINTS + WINDOW]
+QC_RULES = ("red: entry spike in the second half of the window; exit spike in the first half. "
+            "warning: landmarks out of order; a landmark outside the window; not fully tagged.")
+
+
+def _num(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def span(e):
+    """The event's window (window_start..window_end), else the span of its landmarks."""
+    a, b = _num(e.get("window_start")), _num(e.get("window_end"))
+    if a is not None and b is not None and b > a:
+        return a, b, True
+    ts = [t for t in (_num(e.get(f)) for _, f in POINTS) if t is not None]
+    return (min(ts), max(ts), False) if len(ts) >= 2 and max(ts) > min(ts) else (None, None, False)
+
+
+def flags(e):
+    """[(level, text)] for one event; level 'red' or 'warn'."""
+    out = []
+    a, b, has_win = span(e)
+    t = {lab: _num(e.get(f)) for lab, f in POINTS}
+    if a is not None:
+        mid = (a + b) / 2.0
+        entry = [t[x] for x in ("E1", "E2") if t[x] is not None]
+        exit_ = [t[x] for x in ("E3", "E4") if t[x] is not None]
+        if entry and max(entry) > mid:
+            out.append(("red", "entry spike in the second half of the window"))
+        if exit_ and min(exit_) < mid:
+            out.append(("red", "exit spike in the first half of the window"))
+    for group in (OPT, ELEC):
+        got = [(lab, t[lab]) for lab, _ in group if t[lab] is not None]
+        bad = [f"{got[i + 1][0]} before {got[i][0]}" for i in range(len(got) - 1) if got[i + 1][1] < got[i][1]]
+        if bad:
+            out.append(("warn", "out of order: " + ", ".join(bad)))
+    if has_win:
+        pad = 1e-9
+        outside = [lab for lab, _ in POINTS if t[lab] is not None and not (a - pad <= t[lab] <= b + pad)]
+        if outside:
+            out.append(("warn", "outside the window: " + ", ".join(outside)))
+    n = sum(1 for v in t.values() if v is not None)
+    if n == 0:
+        out.append(("warn", "not tagged (window only)"))
+    elif n < len(POINTS):
+        out.append(("warn", f"partly tagged ({n} of {len(POINTS)} points)"))
+    return out
+
+
+def derived(e, formula):
+    d = legacy.derived_for(e, formula)
+    return {k: (None if _num(v) is None else float(v)) for k, v in d.items()}
+
+
+# ------------------------------------------------------------------ distance from the cluster median
+def cluster_distances(run, k, set_id):
+    """{db event id: (cluster, distance from its cluster's median ranks)} for the run's events of this set."""
+    from . import report_views as RV
+    import pandas as pd
+    from pathlib import Path
+    pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
+    feats = [x for x in pooled.columns if x not in ("source_file", "source_row", "cluster")]
+    ranks = RV.feature_ranks(pooled, feats)
+    labels = RV.labels_at(run, k)
+    pes = RV.pooled_events(run)
+    out = {}
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for c in range(int(k)):
+            idx = np.flatnonzero(labels == c)
+            if not len(idx):
+                continue
+            med = np.nanmedian(ranks[idx], axis=0)
+            dist = np.nanmean(np.abs(ranks[idx] - med), axis=1)
+            for i, d in zip(idx, dist):
+                pe = pes[int(i)]
+                if pe.get("db_event_id") and pe.get("set_id") == set_id:
+                    out[int(pe["db_event_id"])] = (c, None if not np.isfinite(d) else round(float(d), 4))
+    return out
+
+
+# ------------------------------------------------------------------ the album
+def event_list(set_id, run=None, k=None):
+    """Every (not deleted) event of the set, in QC order, with what the album and editor show."""
+    s = A.get_set(set_id)
+    with db() as con:
+        recs = {r["id"]: r for r in rows(con, "SELECT id, file_name, condition FROM recordings WHERE experiment_id=?",
+                                         (s["experiment_id"],))}
+    dist = cluster_distances(run, k, set_id) if run is not None else {}
+    out = []
+    for e in A.list_events(set_id):
+        fl = flags(e)
+        c, dd = dist.get(e["id"], (None, None))
+        out.append({
+            "id": e["id"], "event_no": e["event_no"], "rec": e["recording_id"],
+            "file": recs.get(e["recording_id"], {}).get("file_name", ""),
+            "flags": [{"level": lv, "text": tx} for lv, tx in fl],
+            "red": sum(1 for lv, _ in fl if lv == "red"), "warn": sum(1 for lv, _ in fl if lv == "warn"),
+            "suppressed": int(e.get("suppressed") or 0), "suppress_reason": e.get("suppress_reason"),
+            "marked": int(e.get("marked") or 0), "mark_note": e.get("mark_note"),
+            "reviewed": bool(e.get("reviewed_at")), "reviewed_by": e.get("reviewed_by"),
+            "cluster": c, "dist": dd, "version": e["version"],
+        })
+    out.sort(key=lambda r: (-r["red"], -r["warn"], -(r["dist"] if r["dist"] is not None else -1.0),
+                            r["file"], r["event_no"] if r["event_no"] is not None else 1e18, r["id"]))
+    return out
+
+
+# ------------------------------------------------------------------ one event
+def _rec(rec_id):
+    with db() as con:
+        return one(con, "SELECT * FROM recordings WHERE id=?", (int(rec_id),))
+
+
+def event_detail(e, formula):
+    rec = _rec(e["recording_id"])
+    return {"id": e["id"], "event_no": e["event_no"], "rec": e["recording_id"], "file": rec["file_name"] if rec else "",
+            "version": e["version"], "times": {f: _num(e.get(f)) for f in MOVABLE},
+            "values": {f: _num(e.get(f)) for f in ("optical_base", "optical_rise", "optical_end", "opticalre_base",
+                                                     "opticalre_rise", "opticalre_end", "entry_base", "entry_peak",
+                                                     "exit_peak", "exit_base")},
+            "derived": derived(e, formula), "flags": [{"level": lv, "text": tx} for lv, tx in flags(e)],
+            "suppressed": int(e.get("suppressed") or 0), "suppress_reason": e.get("suppress_reason"),
+            "marked": int(e.get("marked") or 0), "mark_note": e.get("mark_note"),
+            "reviewed": bool(e.get("reviewed_at")), "updated_by": e.get("updated_by")}
+
+
+def trace(e, t0=None, t1=None, points=1600, compact=False):
+    """The three channels between t0 and t1 (default: the event's window and half its length on each side)."""
+    rec = _rec(e["recording_id"])
+    if not rec or rec["status"] != "ready" or not rec["zarr_path"]:
+        return None
+    a, b, _ = span(e)
+    if a is None:
+        return None
+    if t0 is None or t1 is None or not (t1 > t0):
+        w = max(b - a, 0.01)
+        t0, t1 = a - 0.5 * w, b + 0.5 * w
+    t0, t1 = max(0.0, float(t0)), min(float(rec["duration"]), float(t1))
+    attrs = store.group_attrs(rec["zarr_path"])
+    fs, n = float(rec["display_fs"]), int(rec["display_n"])
+    chans = {int(x["index"]): x for x in (jload(rec["channels_json"], []) or attrs.get("channels", []))}
+    out = []
+    for role, ch in (("opt", rec["role_opt"]), ("optref", rec["role_optref"]), ("elec", rec["role_elec"])):
+        if ch is None:
+            continue
+        x, y, _ = store.read_window(rec["zarr_path"], int(ch), t0, t1, fs, n, attrs.get("levels", []),
+                                    attrs.get("pyramid_factor", 10), budget=points)
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        c_ = chans.get(int(ch), {})
+        tr = {"role": role, "name": c_.get("name", f"ch{ch}"), "units": c_.get("units", "")}
+        fin = np.isfinite(y)
+        if compact:
+            lo_, hi_ = (float(y[fin].min()), float(y[fin].max())) if fin.any() else (0.0, 1.0)
+            q = np.where(fin, np.round((y - lo_) / ((hi_ - lo_) or 1.0) * 999), -1).astype(int)
+            tr.update(x0=float(x[0]) if len(x) else t0, x1=float(x[-1]) if len(x) else t1, lo=lo_, hi=hi_, q=q.tolist())
+        else:
+            tr.update(t=[round(float(v), 6) for v in x], y=[float(v) if f else None for v, f in zip(y, fin)])
+        out.append(tr)
+    return {"t0": t0, "t1": t1, "channels": out}
+
+
+def values_for(e, times):
+    """The fields to save when points move to `times` ({field: time}): the times and the values under them."""
+    rec = _rec(e["recording_id"])
+    fs, n = float(rec["display_fs"]), int(rec["display_n"])
+    upd = {}
+    for f, t in times.items():
+        if f not in MOVABLE:
+            continue
+        t = _num(t)
+        if t is None:
+            continue
+        t = min(max(t, 0.0), float(rec["duration"]))
+        if _num(e.get(f)) is not None and abs(_num(e.get(f)) - t) < 1e-9:
+            continue
+        upd[f] = t
+        if f in OPT_VAL:
+            vo, vr = OPT_VAL[f]
+            upd[vo] = float(store.values_at(rec["zarr_path"], int(rec["role_opt"]), [t], fs, n)[0])
+            upd[vr] = float(store.values_at(rec["zarr_path"], int(rec["role_optref"]), [t], fs, n)[0])
+        elif f in ELEC_VAL:
+            upd[ELEC_VAL[f]] = float(store.values_at(rec["zarr_path"], int(rec["role_elec"]), [t], fs, n)[0])
+    return upd
+
+
+def preview(e, times, formula):
+    """What the event would be with its points at `times` (nothing saved): values, measures and flags."""
+    e2 = dict(e)
+    e2.update(values_for(e, times))
+    e2["derived_json"] = None
+    e2.pop("derived", None)
+    return {"derived": derived(e2, formula), "flags": [{"level": lv, "text": tx} for lv, tx in flags(e2)],
+            "times": {f: _num(e2.get(f)) for f in MOVABLE}}
+
+
+def save(e, times, version, user, formula):
+    upd = values_for(e, times)
+    if not upd:
+        return event_detail(A.get_event(e["id"]), formula), False
+    e2 = A.update_event(e["id"], upd, version, user)
+    return event_detail(e2, formula), True

@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.21.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.22.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.21.tar.gz
-cd nanotag-0.1.21
+tar xzf nanotag-0.1.22.tar.gz
+cd nanotag-0.1.22
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -268,11 +268,61 @@ Pick the set that holds the windows and a model. This runs NeuralNetwork.py's ow
 a new annotation set that you review in the Tagger. Admins can upload other `.pt` checkpoints on the
 **Models** page.
 
+### Step 3b: Quality control
+
+Wrong landmarks give wrong features, and clustering then sorts on them, which can produce clusters
+that aren't real. **🔍 Quality control** (in the experiment's sidebar, and next to each annotation set)
+checks every event of a set before you cluster. It opens on the newest NN set.
+
+- **The album** shows every event as a small picture of its three channels with its landmarks.
+  - The suspicious ones come first, each with the reason under it.
+  - **Red flags:** the entry spike (E1/E2) in the second half of the event's window, or the exit spike
+    (E3/E4) in the first half.
+  - **Warnings**, listed after the red flags: landmarks out of order (O1–O3 or E1–E4), a landmark
+    outside the window, an event not fully tagged.
+  - **Show** filters by red flags, warnings, not reviewed, reviewed, suppressed or marked; **File**
+    keeps one recording.
+  - The line above the album counts reviewed, flagged, suppressed and marked events.
+  - **↻ Re-sort** sorts again after fixes.
+- **The quick editor** opens when you click an event (or press Enter on it).
+  - Drag any point (O1–O3, E1–E4) or a window edge with the mouse. The measures (duration, OSC,
+    RefOSC, spikes) and the flags update as you drag. Drag elsewhere to pan, use the wheel to zoom,
+    and double-click to see the whole event again.
+  - **Save** saves. **◀ Previous** and **Next ▶** save first (untick "save on Previous / Next" to
+    stop that) and count the event as reviewed.
+  - **Revert** puts the event back as it was when you opened it, even after a save. A saved revert is
+    a new edit in the history.
+  - **Suppress** leaves the event out of clustering. It stays in the set, the Tagger and the exports,
+    and **Un-suppress** puts it back. Moving any of its points also un-suppresses it, here or in the
+    Tagger.
+  - **Mark** flags the event for a proper fix later, with the note typed beside it. **Show: marked**
+    lists those events.
+  - **Delete** asks for a second click. **Open in Tagger** opens the event in the Tagger, for fixes
+    that need more context.
+  - Every button has a key: <kbd>1</kbd>–<kbd>7</kbd> pick O1…E4, <kbd>8</kbd>/<kbd>9</kbd> the
+    window edges, <kbd>←</kbd>/<kbd>→</kbd> move the picked point (<kbd>Shift</kbd> ×10),
+    <kbd>Enter</kbd> save, <kbd>N</kbd>/<kbd>P</kbd> next / previous, <kbd>Z</kbd> revert,
+    <kbd>S</kbd> suppress, <kbd>M</kbd> mark, <kbd>Del</kbd> delete, <kbd>T</kbd> Tagger,
+    <kbd>Esc</kbd> close.
+- Saving goes through the same server code as the Tagger: the values under moved points are read from
+  the same signal, someone else's newer change is refused ("changed by X"), and everything is in the
+  set's edit history. On a locked set the QC view is read-only for non-admins.
+- **In the Tagger,** suppressed events are hatched gray. **Show suppressed events** (display options,
+  ticked by default) hides them from the plot. The events table gets a **suppressed** column once the
+  set has a suppressed event, and **Suppress / un-suppress selected** (under the table) works on the
+  selected event. Nothing else in the Tagger changed.
+- **Send to QC** from a cluster report (Cluster median properties: one link for all clusters, one per
+  cluster) opens the QC view on that run's events. After the flags, the events farthest from their
+  cluster's median come first: the mean difference of their feature ranks from the cluster's median
+  ranks, shown on each card. Use **Clustering run** at the top of the QC view to do the same from
+  there.
+
 ### Step 4: Clustering
 
 Pick one or more sets (sets from other experiments can be pooled too) and the same parameters as the
 desktop app: α, Max K, bootstraps, duration limits, minimum cluster %, NA imputation and features.
-This runs clustering.py's engine.
+This runs clustering.py's engine. Suppressed events (quality control) are left out; the job's log says
+how many.
 
 **Conditions.** Tick DC, AC, AOM … to cluster only those recordings; tick "one run per ticked
 condition" to get a separate run (and report) for each.
