@@ -17,6 +17,7 @@
     <div class="sideuser">👤 {{ current_user.username }}{% if current_user.is_admin %} · admin{% endif %}</div>
     <nav class="sidenav">
       <a href="{{ url_for('experiments') }}" class="{{ 'on' if p.startswith('/experiments') or p == '/' }}">🧪 Experiments</a>
+      <a href="{{ url_for('sets_page') }}" class="{{ 'on' if p.startswith('/sets') }}">📚 Annotation sets</a>
       <a href="{{ url_for('reports_page') }}" class="{{ 'on' if p.startswith('/reports') }}">📈 Reports</a>
       <a href="{{ url_for('compare_page') }}" class="{{ 'on' if p.startswith('/compare') }}">⚖ Compare</a>
       <a href="{{ url_for('import_page') }}" class="{{ 'on' if p.startswith('/import') }}">📂 Import folder</a>

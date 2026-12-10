@@ -42,6 +42,36 @@ def original_of(s):
     return A.get_set(int(s["qc_of_set_id"]))
 
 
+def tree(sets):
+    """The sets ordered so each set's QC corrections, then its clones, follow it; each gets 'depth' (0 for a
+    set of its own) and 'parent' (the set id it corrects or was cloned from, when that is in the list)."""
+    by_id = {s["id"]: s for s in sets}
+    kids, roots = {}, []
+    for s in sets:
+        src = jload(s.get("source_json"), {}) or {}
+        q = s.get("qc_of_set_id")
+        par = q if q in by_id else (src.get("cloned_from") if q is None and src.get("cloned_from") in by_id else None)
+        s["parent"] = par
+        (kids.setdefault(par, []) if par else roots).append(s)
+    out, seen = [], set()
+
+    def walk(s, depth):
+        if s["id"] in seen:
+            return
+        seen.add(s["id"])
+        s["depth"] = depth
+        out.append(s)
+        for k in sorted(kids.get(s["id"], []), key=lambda x: (x.get("qc_of_set_id") is None, x["id"])):
+            walk(k, depth + 1)
+    for r in sorted(roots, key=lambda x: x["id"]):
+        walk(r, 0)
+    for s in sets:                          # (a loop of links can't happen, but never lose a set)
+        if s["id"] not in seen:
+            s["depth"] = 0
+            out.append(s)
+    return out
+
+
 def mapped_event(corr_id, src_event_id):
     with db() as con:
         return one(con, "SELECT * FROM events WHERE set_id=? AND source_event_id=?", (int(corr_id), int(src_event_id)))
@@ -84,7 +114,7 @@ def _copy(set_id, new_name, user, kind, source, action, include_states, link_qc)
 def make_corrected(set_id, user):
     """(QC_corrected_<name> of the set, created now?) - made by copying the set when it doesn't exist yet."""
     s = A.get_set(set_id)
-    src = jload(s.get("source_json"), {}) or {}
+    src = {k: v for k, v in (jload(s.get("source_json"), {}) or {}).items() if k not in ("cloned_from", "cloned_from_name")}
     name = PREFIX + s["name"]
     for i in range(120):
         ex = corrected_of(set_id)

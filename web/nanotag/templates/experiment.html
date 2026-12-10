@@ -4,6 +4,7 @@
 {% set first_ready = (recs | selectattr('status', 'equalto', 'ready') | list) %}
 <div class="sidetools">
   <div class="ttl">This experiment<b>{{ exp.name }}</b></div>
+  <a href="#annotations" data-go="annotations">📚 Annotation sets</a>
   <a href="{{ url_for('import_page') }}" class="go">📂 Import a folder</a>
   <a href="#recordings" data-go="recordings" data-focus="add">➕ Add ABF files</a>
   <a href="#annotations" data-go="annotations" data-focus="import">📄 Import event CSV</a>
@@ -134,9 +135,9 @@
   <table class="t">
     <tr><th></th><th>Set</th><th>Kind</th><th>Events</th><th>Created</th><th>Last edit</th><th>Open in Tagger</th><th>Download</th><th></th></tr>
     {% for s in sets %}
-    <tr>
+    <tr{% if s.qc_of_set_id is not none %} style="background:#f6faff"{% endif %}>
       <td>{% if s.can_delete %}<input type="checkbox" name="set_ids" value="{{ s.id }}" form="setdel" class="setsel">{% endif %}</td>
-      <td><b>{{ s.name }}</b> {% if s.locked %}<span class="badge locked">locked</span>{% endif %}
+      <td style="padding-left:{{ 6 + 22 * (s.depth or 0) }}px">{% if s.depth %}<span style="color:#9ca3af">↳</span> {% endif %}<b>{{ s.name }}</b> {% if s.locked %}<span class="badge locked">locked</span>{% endif %}
         <details class="small"><summary>rename</summary>
           <form method="post" action="{{ url_for('set_rename', set_id=s.id) }}" class="row">
             <input type="text" name="name" value="{{ s.name }}"><button>Rename</button></form></details></td>

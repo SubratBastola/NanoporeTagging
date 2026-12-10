@@ -16,6 +16,8 @@
      points put back, deleted events back, added events removed, QC state cleared); it runs once; the
      qc-split command reports it.
   5. In a browser: the first change on a set reopens QC on QC_corrected_<name> with the event open.
+  6. Annotation sets page (0.1.29, main menu): every set by experiment, each set's corrections and clones under
+     it, counts (review required, red flags, modified in QC), the actions, the filter.
 """
 import argparse
 import json
@@ -184,6 +186,38 @@ def check_clone(srv, s, exp, nn, corr):
           "the corrections a corrected set, QC on them in place")
 
 
+def check_sets_page(srv, s, exp, nn, corr, sid):
+    page = ok(s.get(f"{srv.base}/sets"), "sets page").text
+    assert 'href="/sets"' in page and "📚 Annotation sets" in page
+    rows = re.findall(r'<tr class="([^"]*)" style="--d:(\d+)"\s+data-name="([^"]*)" data-n="(\d+)" data-id="(\d+)"', page)
+    order = [(name, int(d)) for _c, d, name, _n, _i in rows]
+    names = [n for n, _ in order]
+    i = names.index("nn renamed")
+    assert order[i + 1] == ("qc_corrected_nn renamed", 1), order
+    t = names.index("tags")
+    kids = order[t + 1:t + 4]
+    assert ("race", 1) in kids and ("qc_corrected_race", 2) in kids, order
+    assert order[names.index("qc_corrected_second check")][1] == 0, "corrections of a deleted set stand alone"
+    assert f'href="/compare?mode=sets&amp;ref={nn}&amp;sets={corr}"' in page, "Compare: the set with its corrections"
+    assert f'href="/compare?mode=sets&amp;ref={nn}&amp;sets={corr}"' in page
+    assert f"/experiments/{exp}/qc?set={nn}" in page and f"/tagger/?rec=" in page and f"cluster_set={nn}" in page
+    c = ok(s.get(f"{srv.base}/api/sets/qc-counts", params={"ids": f"{nn},{corr}"}), "counts").json()
+    assert c[str(corr)]["modified"] >= 1 and c[str(nn)]["modified"] == 0, c
+    # someone without access to an experiment doesn't see its sets
+    srv.py(f"from nanotag.db import db\nwith db() as con: con.execute('UPDATE experiments SET restricted=1 WHERE id={exp}')")
+    srv.py("from nanotag import auth; auth.add_user('cid', 'Cid-pass-2026!!', enforce_policy=False)")
+    u = srv.session("cid", "Cid-pass-2026!!")
+    assert "nn renamed" not in u.get(f"{srv.base}/sets").text and u.get(f"{srv.base}/api/sets/qc-counts", params={"ids": nn}).json() == {}
+    srv.py(f"from nanotag.db import db\nwith db() as con: con.execute('UPDATE experiments SET restricted=0 WHERE id={exp}')")
+    # the experiment page lists them the same way and has the sidebar entry
+    ep = s.get(f"{srv.base}/experiments/{exp}").text
+    assert 'data-go="annotations">📚 Annotation sets</a>' in ep
+    assert ep.index("<b>nn renamed</b>") < ep.index("<b>QC_corrected_nn renamed</b>") < ep.index("<b>race</b>") or \
+        ep.index("<b>QC_corrected_nn renamed</b>") > ep.index("<b>nn renamed</b>")
+    print(f"  Annotation sets page: {len(rows)} sets by experiment, corrections and clones indented under their set, "
+          "counts, actions (QC, Tagger, Cluster, Compare with corrections, Clone, CSV), restricted experiments hidden")
+
+
 def check_split(srv, s, exp, sid):
     """Schema 7 -> 8: an NN set changed in place is split."""
     nb = run_nn(srv, s, exp, sid, "old qc")
@@ -262,8 +296,18 @@ def check_browser(srv, s, exp, sid, chromium):
         assert "The QC corrections of browser check" in pg.locator("#qc-corr").inner_text()
         st = pg.evaluate("window.__nanotagQC.state()")
         assert int(srv.py(f"from nanotag import annotations as A; print(A.get_event({st['id']})['set_id'])")) == corr
+        # the Annotation sets page: counts fill in, the filter works
+        pg.keyboard.press("Escape")                # close the QC editor
+        pg.click("aside >> text=📚 Annotation sets")
+        pg.wait_for_url("**/sets")
+        pg.wait_for_function("!Array.from(document.querySelectorAll('td.qc-mod')).some(td => td.textContent === '…')", timeout=60000)
+        n_all = pg.evaluate("Array.from(document.querySelectorAll('tr[data-id]')).filter(tr => tr.style.display !== 'none').length")
+        pg.fill("#st-q", "qc_corrected")
+        shown = pg.evaluate("Array.from(document.querySelectorAll('tr[data-id]')).filter(tr => tr.style.display !== 'none').map(tr => tr.dataset.name)")
+        assert shown and all("qc_corrected" in x for x in shown) and len(shown) < n_all, shown
         assert not errors, "browser errors:\n" + "\n".join(errors)
         b.close()
+    print("  [browser] Annotation sets from the main menu: counts filled in, the filter keeps the matching sets")
     print("  [browser] the first change (Mark) on a set reopens QC on QC_corrected_<name> with the same event open, and says so")
 
 
@@ -281,6 +325,7 @@ def main():
         check_race(srv, s, exp, sid)
         check_runs_and_sets(srv, s, exp, nn, corr, sid)
         check_clone(srv, s, exp, nn, corr)
+        check_sets_page(srv, s, exp, nn, corr, sid)
         check_split(srv, s, exp, sid)
         check_browser(srv, s, exp, sid, args.chromium)
         print("\nCORRECTIONS TEST PASSED")

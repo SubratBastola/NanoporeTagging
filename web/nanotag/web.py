@@ -438,6 +438,98 @@ def _register_routes(app):
         flash(f"Experiment '{name}' created — now add ABF files.", "ok")
         return redirect(url_for("experiment", exp_id=exp_id) + "#recordings")
 
+    def _describe_sets(sets):
+        """Labels for a list of sets (one experiment's): QC corrections and clones (0.1.28), the algorithm and
+        checkpoint of NN sets; ordered so each set's QC corrections and clones follow it ('depth', 'parent')."""
+        from . import algorithms as AL
+        from . import corrections as CO
+        by_id = {s_["id"]: s_ for s_ in sets}
+        for s_ in sets:                     # QC corrections and clones (0.1.28)
+            src = jload(s_.get("source_json"), {}) or {}
+            s_["qc_of_name"] = s_["corrected_name"] = s_["cloned_from_name"] = None
+            if s_.get("qc_of_set_id") is not None:
+                o = by_id.get(s_["qc_of_set_id"])
+                s_["qc_of_name"] = o["name"] if o else (src.get("qc_of_name") or "a deleted set") + (" (deleted)" if not o else "")
+            elif src.get("cloned_from_name"):
+                s_["cloned_from_name"] = by_id[src["cloned_from"]]["name"] if src.get("cloned_from") in by_id else src["cloned_from_name"]
+        for s_ in sets:
+            if s_.get("qc_of_set_id") in by_id:
+                by_id[s_["qc_of_set_id"]]["corrected_name"] = s_["name"]
+        for s_ in sets:                     # which algorithm and checkpoint made an NN set
+            src = jload(s_.get("source_json"), {}) or {}
+            s_["algo"] = s_["algo_title"] = None
+            if s_["kind"] == "nn":
+                algo = src.get("algorithm") or "NN1"
+                s_["algo"] = " · ".join(x for x in (algo, src.get("model_file") or (src.get("model") and src["model"] + ".pt"))
+                                        if x)
+                s_["algo_title"] = (f"{AL.label(algo)} with checkpoint {src.get('model_file') or src.get('model')} "
+                                    f"(sha256 {str(src.get('model_sha256') or '')[:12]})"
+                                    + (f", run {fmt_ts(src['run_at'])} by {src.get('run_by')}" if src.get("run_at") else "")
+                                    + (f", on the windows of {src['source_set_name']}" if src.get("source_set_name") else ""))
+        return CO.tree(sets)
+
+    # ---------------------------------------------------------------- all annotation sets (0.1.29)
+    @app.get("/sets")
+    def sets_page():
+        """Every set the user can see, by experiment, each set's QC corrections and clones under it, with the
+        actions that start from a set. The QC counts (red flags, modified) come from /api/sets/qc-counts."""
+        exps = auth.visible_experiments(current_user)
+        groups = []
+        for e in exps:
+            sets = A.list_sets(e["id"])
+            if not sets:
+                continue
+            with db() as con:
+                agg = {r["set_id"]: r for r in rows(con, """SELECT set_id, SUM(review_required) AS review,
+                           SUM(suppressed) AS suppressed, SUM(marked) AS marked, MAX(updated_at) AS last_at
+                           FROM events WHERE deleted=0 AND set_id IN (SELECT id FROM annotation_sets WHERE experiment_id=?)
+                           GROUP BY set_id""", (e["id"],))}
+                last_by = {r["set_id"]: r["updated_by"] for r in rows(con, """SELECT e.set_id, e.updated_by FROM events e
+                           JOIN (SELECT set_id, MAX(updated_at) AS m FROM events WHERE set_id IN
+                                 (SELECT id FROM annotation_sets WHERE experiment_id=?) GROUP BY set_id) x
+                           ON x.set_id=e.set_id AND x.m=e.updated_at""", (e["id"],))}
+                ready = one(con, "SELECT id FROM recordings WHERE experiment_id=? AND status='ready' ORDER BY id LIMIT 1",
+                            (e["id"],))
+            sets = _describe_sets(sets)
+            ids = {x["id"] for x in sets}
+            corr = {x["qc_of_set_id"]: x["id"] for x in sets if x.get("qc_of_set_id") in ids}
+            for x in sets:
+                a = agg.get(x["id"]) or {}
+                x["review"] = int(a.get("review") or 0)
+                x["suppressed"] = int(a.get("suppressed") or 0)
+                x["marked"] = int(a.get("marked") or 0)
+                x["last_at"] = a.get("last_at") or x["created_at"]
+                x["last_by"] = last_by.get(x["id"]) or x["created_by"]
+                x["corrected_id"] = corr.get(x["id"])
+                if x["corrected_id"]:
+                    x["compare"] = url_for("compare_page", mode="sets", ref=x["id"], sets=x["corrected_id"])
+                elif x.get("qc_of_set_id") in ids:
+                    x["compare"] = url_for("compare_page", mode="sets", ref=x["qc_of_set_id"], sets=x["id"])
+                else:
+                    x["compare"] = url_for("compare_page", exp=e["id"], ref=x["id"])
+            groups.append({"exp": e, "sets": sets, "ready_rec": ready["id"] if ready else None})
+        return render_template("sets.html", groups=groups, want_exp=request.args.get("exp", type=int))
+
+    @app.get("/api/sets/qc-counts")
+    def api_sets_qc_counts():
+        """{set id: {red, warn, modified}} for the sets asked for (the flags of Quality control)."""
+        out = {}
+        for sid in [int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()][:300]:
+            s_ = A.get_set(sid)
+            if s_ is None:
+                continue
+            with db() as con:
+                e_ = one(con, "SELECT * FROM experiments WHERE id=?", (s_["experiment_id"],))
+            if not auth.can_view_experiment(current_user, e_):
+                continue
+            evs = A.list_events(sid)
+            fl = [QC.flags(e) for e in evs]
+            mods = QC.qc_mods(evs, sid)
+            out[sid] = {"red": sum(1 for f in fl if any(lv == "red" for lv, _ in f)),
+                        "warn": sum(1 for f in fl if f and not any(lv in ("red", "review") for lv, _ in f)),
+                        "modified": sum(1 for m in mods.values() if m.get("modified"))}
+        return jsonify(out)
+
     @app.get("/experiments/<int:exp_id>")
     def experiment(exp_id):
         exp = get_exp_or_404(exp_id)
@@ -472,29 +564,7 @@ def _register_routes(app):
                                WHERE s.experiment_id=? AND e.deleted=0 GROUP BY e.set_id, e.recording_id""", (exp_id,))
         set_name = {s_["id"]: s_["name"] for s_ in sets}
         from . import algorithms as AL
-        by_id = {s_["id"]: s_ for s_ in sets}
-        for s_ in sets:                     # QC corrections and clones (0.1.28)
-            src = jload(s_.get("source_json"), {}) or {}
-            s_["qc_of_name"] = s_["corrected_name"] = s_["cloned_from_name"] = None
-            if s_.get("qc_of_set_id") is not None:
-                o = by_id.get(s_["qc_of_set_id"])
-                s_["qc_of_name"] = o["name"] if o else (src.get("qc_of_name") or "a deleted set") + (" (deleted)" if not o else "")
-            elif src.get("cloned_from_name"):
-                s_["cloned_from_name"] = by_id[src["cloned_from"]]["name"] if src.get("cloned_from") in by_id else src["cloned_from_name"]
-        for s_ in sets:
-            if s_.get("qc_of_set_id") in by_id:
-                by_id[s_["qc_of_set_id"]]["corrected_name"] = s_["name"]
-        for s_ in sets:                     # which algorithm and checkpoint made an NN set
-            src = jload(s_.get("source_json"), {}) or {}
-            s_["algo"] = s_["algo_title"] = None
-            if s_["kind"] == "nn":
-                algo = src.get("algorithm") or "NN1"
-                s_["algo"] = " · ".join(x for x in (algo, src.get("model_file") or (src.get("model") and src["model"] + ".pt"))
-                                        if x)
-                s_["algo_title"] = (f"{AL.label(algo)} with checkpoint {src.get('model_file') or src.get('model')} "
-                                    f"(sha256 {str(src.get('model_sha256') or '')[:12]})"
-                                    + (f", run {fmt_ts(src['run_at'])} by {src.get('run_by')}" if src.get("run_at") else "")
-                                    + (f", on the windows of {src['source_set_name']}" if src.get("source_set_name") else ""))
+        sets = _describe_sets(sets)
         for s_ in sets:
             s_["per_rec"] = {p["recording_id"]: p["n"] for p in per if p["set_id"] == s_["id"]}
         for r in recs:

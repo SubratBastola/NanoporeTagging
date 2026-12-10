@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.28.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.29.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.28.tar.gz
-cd nanotag-0.1.28
+tar xzf nanotag-0.1.29.tar.gz
+cd nanotag-0.1.29
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -109,7 +109,7 @@ or nginx in front with a certificate for HTTPS.
 ## 2. Everyday use
 
 Everything starts from the **menu in the upper-left corner** of every page, including the Tagger:
-🧪 Experiments · 📈 Reports · ⚖ Compare (these two are not in the Tagger's short menu) · 📂 Import folder · 📁 Files · ⏱ Jobs · 🧠 Models · ⚙ Admin · users (admins only) · ❓ Help ·
+🧪 Experiments · 📚 Annotation sets · 📈 Reports · ⚖ Compare (these three are not in the Tagger's short menu) · 📂 Import folder · 📁 Files · ⏱ Jobs · 🧠 Models · ⚙ Admin · users (admins only) · ❓ Help ·
 🔑 Change password · 🚪 Log out. Below it is a list of **tools for the page you are on**. On an experiment
 page, for example: Add ABF files, Import event CSV, Open Tagger, Run neural network, Run clustering,
 Export, Jobs, Settings.
@@ -118,6 +118,15 @@ Export, Jobs, Settings.
   file name** and created if needed (see below). There are also one-click buttons on each experiment row. The list shows
   each experiment's number of annotation sets and HTML cluster reports and its creator; click the
   **Reports**, **Created** or **Creator** heading to sort by it (click again to reverse).
+- **📚 Annotation sets** lists every set you can see, grouped by experiment. Each set's QC corrections
+  (QC_corrected_…) and its clones are indented under it. Columns: what made it (algorithm and
+  checkpoint, import, manual), events, review required, flags (red flags and warnings, as Quality
+  control counts them), modified in QC, suppressed, and the last change (who, when). Buttons on each
+  row: 🔍 QC (a set with corrections opens them), 🏷 Tagger, 📊 Cluster, ⚖ Compare (a set with its
+  corrections in one click), ⧉ Clone and ⬇ CSV (more formats in the experiment's Annotations tab).
+  Filter by name or experiment, or hide sets without events (remembered). The flag and "modified"
+  counts fill in a moment after the page opens. In an experiment, **📚 Annotation sets** is the first
+  entry of its sidebar, and its Annotations tab lists the sets in the same order.
 - **📈 Reports** lists every HTML cluster report with its experiment, newest first.
 - **Experiment pages** have tabs:
   **Recordings · Annotations · Neural network · Clustering · Export · Jobs · Settings & access**.
