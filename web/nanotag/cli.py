@@ -19,6 +19,10 @@
                                                     install a site bundle here (REPLACES this server's data; stop
                                                     the services first — deploy/migrate-from.sh does it all)
     nanotag-admin site-summary                      what an export would contain
+    nanotag-admin export-snippets SET [--n 300] [--modified-only] [--fs 2000] [--no-fix] [--out FILE]
+                                                    the signal around each event of a set (id or exact name)
+                                                    with its points, the points it was copied from and Fix's
+                                                    guesses, in one small .zip (for tuning Fix)
     nanotag-admin check                             self-test used by install/update scripts
 """
 import argparse
@@ -211,6 +215,22 @@ def cmd_export_site(args):
     print(f"BUNDLE={out}")
 
 
+def cmd_export_snippets(args):
+    from . import snippets
+    c = cfg()
+    c.ensure_dirs()
+    migrate()
+    s = snippets.find_set(args.set)
+    stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in s["name"])[:60].strip("_")
+    out = Path(args.out) if args.out else Path(f"snippets-{s['id']}-{stem}-{time.strftime('%Y%m%d-%H%M')}.zip")
+    if not out.is_absolute():
+        out = c.DATA / "exports" / out
+    out, n = snippets.export(s["id"], out, n=args.n, modified_only=args.modified_only, fs_out=args.fs,
+                             with_fix=not args.no_fix, seed=args.seed)
+    print(f"SNIPPETS={out}")
+    print(f"Copy it to your home folder:  sudo cp '{out}' ~/ && sudo chown $USER ~/'{out.name}'")
+
+
 def cmd_import_site(args):
     from . import sitemove
     maps = []
@@ -310,6 +330,18 @@ def main(argv=None):
                    help="use the bundled copies of in-place ABFs even if the same path exists here")
     p.set_defaults(fn=cmd_import_site)
     sp.add_parser("site-summary").set_defaults(fn=cmd_site_summary)
+    p = sp.add_parser("export-snippets", help="the signal around each event of a set with its points, in a "
+                                              "small .zip (for tuning Fix)")
+    p.add_argument("set", help="the set's id or exact name")
+    p.add_argument("--n", type=int, default=300, help="at most this many events, picked at random (0 = all; "
+                                                      "default 300, about 20 MB)")
+    p.add_argument("--modified-only", action="store_true",
+                   help="only events whose points differ from the event they were copied from (QC-moved)")
+    p.add_argument("--fs", type=float, default=2000.0, help="sampling rate of the saved signal (default 2000 Hz)")
+    p.add_argument("--no-fix", action="store_true", help="leave out Fix's guesses (faster)")
+    p.add_argument("--seed", type=int, default=1, help="for the random pick")
+    p.add_argument("--out", help="file (default <data>/exports/snippets-<set id>-<name>-<time>.zip)")
+    p.set_defaults(fn=cmd_export_snippets)
     p = sp.add_parser("qc-split", help="QC corrections in their own sets: show what the 0.1.28 update split; "
                                        "--run splits NN sets still changed in place")
     p.add_argument("--run", action="store_true"); p.set_defaults(fn=cmd_qc_split)

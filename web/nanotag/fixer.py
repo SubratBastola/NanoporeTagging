@@ -325,6 +325,27 @@ def _ok(v):
         return False
 
 
+def region(cur, duration):
+    """(a, b, t0, t1): the window Fix searches (the event's window, or the span of its points) and the stretch
+    of signal it reads for that (export-snippets saves the same stretch)."""
+    a, b = cur.get("window_start"), cur.get("window_end")
+    if a is None or b is None or not b > a:
+        ts = [cur[f] for f in OPT_F + ELEC_F if cur.get(f) is not None]
+        if len(ts) < 2 or max(ts) <= min(ts):
+            raise FixError("the event has no window")
+        a, b = min(ts), max(ts)
+    if b - a > MAX_SPAN_S:
+        raise FixError(f"the window is longer than {MAX_SPAN_S:.0f} s")
+    m = max(MARGIN_MIN_S, MARGIN_FRAC * (b - a))
+    pad = m + max(LEVEL_FAR_S, POST_FAR_S) + SPIKE_S + BASE_S + 0.05
+    return a, b, max(0.0, a - pad), min(float(duration), b + pad)
+
+
+def params():
+    """Fix's settings (export-snippets records them with its guesses)."""
+    return {k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float))}
+
+
 def fix(e, part, times=None):
     """fix() for an event in the database: reads the display signal around it."""
     from . import qc, store
@@ -337,17 +358,7 @@ def fix(e, part, times=None):
     for f, v in (times or {}).items():
         if f in cur and qc._num(v) is not None:
             cur[f] = qc._num(v)
-    a, b = cur.get("window_start"), cur.get("window_end")
-    if a is None or b is None or not b > a:
-        ts = [cur[f] for f in OPT_F + ELEC_F if cur.get(f) is not None]
-        if len(ts) < 2 or max(ts) <= min(ts):
-            raise FixError("the event has no window")
-        a, b = min(ts), max(ts)
-    if b - a > MAX_SPAN_S:
-        raise FixError(f"the window is longer than {MAX_SPAN_S:.0f} s")
-    m = max(MARGIN_MIN_S, MARGIN_FRAC * (b - a))
-    pad = m + max(LEVEL_FAR_S, POST_FAR_S) + SPIKE_S + BASE_S + 0.05
-    t0, t1 = max(0.0, a - pad), min(float(rec["duration"]), b + pad)
+    a, b, t0, t1 = region(cur, float(rec["duration"]))
     attrs = store.group_attrs(rec["zarr_path"])
     fs, n = float(rec["display_fs"]), int(rec["display_n"])
     budget = int((t1 - t0) * fs) + 10

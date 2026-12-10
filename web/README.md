@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.31.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.32.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.31.tar.gz
-cd nanotag-0.1.31
+tar xzf nanotag-0.1.32.tar.gz
+cd nanotag-0.1.32
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -403,7 +403,8 @@ events.
       falls, a hump before some traps, an electrical level step during the trap, spikes of either sign up
       to 80 ms from the optical edges, some events without a spike), seen through the display's 100 Hz
       filter: median error 2–3 ms for O1 and O2, 16 ms for O3 (the end of a slow fall sinks into the
-      noise), under 1 ms for E2 and E3 where there is a spike. Not yet tuned on real recordings.
+      noise), under 1 ms for E2 and E3 where there is a spike. Not yet tuned on real recordings:
+      `nanotag-admin export-snippets` (section 3) saves hand-checked events with their signal for that.
   - **Suppress** leaves the event out of clustering. It stays in the set, the Tagger and the exports,
     and **Un-suppress** puts it back. Moving any of its points also un-suppresses it, here or in the
     Tagger.
@@ -636,6 +637,7 @@ All users can see and edit everything. An admin can:
 | Export everything (move server) | Admin page → **📦 Export data and configuration**, or `sudo nanotag-admin export-site [--with-zarr] [--with-abf]` |
 | Import from another server | `sudo ./deploy/migrate-from.sh you@oldserver [--with-abf]` or `sudo ./deploy/migrate-from.sh bundle.tar` |
 | Self-check | `sudo nanotag-admin check` |
+| Signal snippets for tuning Fix | `sudo nanotag-admin export-snippets SET [--n 300] [--modified-only] [--no-fix]` — SET is the set's id or exact name. Saves, for each event (a random `--n`, 0 = all), the optical, opt-ref and electrical signal Fix reads around it (2 kHz, int16), its points and QC state, the points of the event it was copied from (for a QC_corrected_ set: the original, so the moved points show) and Fix all's guess, in `<data>/exports/snippets-….zip` (about 30–60 kB per event). It prints the `cp` command to get it into your home folder |
 | QC corrections split (0.1.28) | `sudo nanotag-admin qc-split` (what the update split) · `--run` (split NN sets still changed in place) |
 | Tagger problems | `sudo journalctl -u nanotag-web --since "1 hour ago" \| grep -E "browser\|tagger:"` — the Tagger page sends its browser errors to this log, and a page that keeps reloading itself is reported there |
 | Logs | `journalctl -u nanotag-web -f` · `journalctl -u nanotag-worker -f` |
