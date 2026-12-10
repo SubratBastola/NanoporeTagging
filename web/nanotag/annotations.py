@@ -6,6 +6,8 @@ Updates use optimistic concurrency: the caller passes the version it last saw.
 """
 from .db import EVENT_FIELDS, db, jdump, jload, now, one, rows, tx
 
+# kept with the event when an algorithm makes it (and when a set is copied); not part of the legacy columns
+EXTRA_FIELDS = ("review_required", "review_note", "algo_json")
 LANDMARK_FIELDS = {
     "event_start", "event_plateau", "event_end",
     "optical_base", "optical_rise", "optical_end",
@@ -69,7 +71,7 @@ def copy_set(set_id, new_name, user):
     by_rec = {}
     for e in evs:
         by_rec.setdefault(e["recording_id"], []).append(
-            {k: e.get(k) for k in EVENT_FIELDS} | {"derived": jload(e.get("derived_json"))})
+            {k: e.get(k) for k in list(EVENT_FIELDS) + list(EXTRA_FIELDS)} | {"derived": jload(e.get("derived_json"))})
     for rec_id, lst in by_rec.items():
         insert_events(new_id, rec_id, lst, user, action="copy")
     return new_id
@@ -145,6 +147,10 @@ def insert_events(set_id, rec_id, evs, user, action="import"):
                 [set_id, rec_id] + vals + [jdump(derived) if derived else None, user, t, user, t])
             eid = cur.lastrowid
             ids.append(eid)
+            extra = {k: ev[k] for k in EXTRA_FIELDS if ev.get(k) is not None}
+            if extra:                       # algorithm output (0.1.25): review_required, its note, audit values
+                con.execute(f"UPDATE events SET {', '.join(f'{k}=?' for k in extra)} WHERE id=?",
+                            list(extra.values()) + [eid])
             con.execute("INSERT INTO event_history(event_id, set_id, action, username, at, after_json) "
                         "VALUES (?,?,?,?,?,?)", (eid, set_id, action, user, t,
                                                  jdump({k: ev.get(k) for k in EVENT_FIELDS})))
@@ -235,6 +241,11 @@ def _set_state(event_ids, user, action, vals):
             _bump(con, cur["set_id"])
             n += 1
     return n
+
+
+def clear_review(event_id, user):
+    """A person checked an event the algorithm was unsure about (QC save or Confirm): back in clustering."""
+    return _set_state([event_id], user, "confirm", {"review_required": 0})
 
 
 def set_reviewed(event_id, user):

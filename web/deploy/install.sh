@@ -13,7 +13,7 @@
 #   * installs PyTorch (CPU build unless an NVIDIA GPU is found) + Python deps
 #   * writes /etc/nanotag/nanotag.env (keeps an existing one)
 #   * creates the database and the default admin account  (admin / admin2025!!)
-#   * registers the bundled NN checkpoint best_opt_strict.pt
+#   * registers the bundled NN checkpoints best_opt_strict.pt (NN1) and best_opt_strict2.pt (NN2)
 #   * installs systemd services: nanotag-web, nanotag-worker, nanotag-backup.timer
 #   * opens the web port in ufw (to everyone with --allow-all, else only the --allow networks)
 #   * runs a health check and prints the URL
@@ -240,6 +240,7 @@ info "Initialising database ..."
 nanotag-admin init
 nanotag-admin ensure-admin --password "$DEFAULT_ADMIN_PW"
 nanotag-admin register-model "$REL/vendor/best_opt_strict.pt" --name best_opt_strict || warn "model registration failed"
+nanotag-admin register-model "$REL/vendor/best_opt_strict2.pt" --name best_opt_strict2 || warn "NN2 model registration failed"
 
 # ---------------------------------------------------------------- 8. systemd
 info "Installing systemd services ..."

@@ -94,26 +94,34 @@ def cmd_register_model(args):
     c = cfg()
     c.ensure_dirs()
     migrate()
+    from .algorithms import WRONG_CHECKPOINT, detect_checkpoint
     src = Path(args.path)
     data = src.read_bytes()
     h = hashlib.sha256(data).hexdigest()
     name = args.name or src.stem
+    algo = detect_checkpoint(src)
+    if algo is None:
+        raise SystemExit(f"{src}: {WRONG_CHECKPOINT}")
     with db() as con:
         ex = one(con, "SELECT * FROM models WHERE sha256=?", (h,))
         if ex:
-            print(f"Model already registered as '{ex['name']}'.")
+            print(f"Model already registered as '{ex['name']}' ({ex.get('algorithm') or algo}).")
             if args.default:
-                con.execute("UPDATE models SET is_default=(id=?)", (ex["id"],))
+                con.execute("UPDATE models SET is_default=(id=?) WHERE algorithm=?", (ex["id"], ex.get("algorithm") or algo))
             return
+        base, i = name, 2
+        while one(con, "SELECT id FROM models WHERE name=?", (name,)):
+            name = f"{base}_{i}"
+            i += 1
         dest = c.MODELS_DIR / f"{name}_{h[:8]}.pt"
         shutil.copy2(src, dest)
-        first = one(con, "SELECT COUNT(*) AS n FROM models")["n"] == 0
-        cur = con.execute("INSERT INTO models(name, path, sha256, is_default, uploaded_by, created_at) "
-                          "VALUES (?,?,?,?,?,?)", (name, str(dest), h, 1 if (first or args.default) else 0,
-                                                   "install", now()))
+        first = one(con, "SELECT COUNT(*) AS n FROM models WHERE algorithm=?", (algo,))["n"] == 0
+        cur = con.execute("INSERT INTO models(name, path, sha256, is_default, uploaded_by, created_at, algorithm, filename) "
+                          "VALUES (?,?,?,?,?,?,?,?)", (name, str(dest), h, 1 if (first or args.default) else 0,
+                                                       "install", now(), algo, src.name))
         if args.default:
-            con.execute("UPDATE models SET is_default=(id=?)", (cur.lastrowid,))
-    print(f"Registered model '{name}' -> {dest}")
+            con.execute("UPDATE models SET is_default=(id=?) WHERE algorithm=?", (cur.lastrowid, algo))
+    print(f"Registered {algo} model '{name}' -> {dest}")
 
 
 def cmd_backup(args):

@@ -180,6 +180,9 @@ systemctl restart nanotag-web
 systemctl start nanotag-worker
 if health "$NEWVER" && nanotag-admin check >/dev/null; then
   info "NanoTag $NEWVER is up (answering on port $PORT)."
+  # the bundled NN2 checkpoint (0.1.25); already registered (same SHA-256) -> nothing changes
+  [[ -f "$REL/vendor/best_opt_strict2.pt" ]] && { nanotag-admin register-model "$REL/vendor/best_opt_strict2.pt" \
+      --name best_opt_strict2 || warn "NN2 model registration failed"; }
 else
   warn "Health check failed — rolling back to $(basename "$PREV")"
   journalctl -u nanotag-web -n 40 --no-pager || true

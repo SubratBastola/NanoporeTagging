@@ -447,7 +447,7 @@ def _register_routes(app):
         sets = A.list_sets(exp_id)
         with db() as con:
             runs = rows(con, "SELECT * FROM cluster_runs WHERE experiment_id=? ORDER BY id DESC", (exp_id,))
-            models = rows(con, "SELECT * FROM models ORDER BY is_default DESC, name")
+            models = rows(con, "SELECT * FROM models ORDER BY algorithm, is_default DESC, name")
             access = [r["username"] for r in rows(con, "SELECT username FROM experiment_access WHERE experiment_id=?",
                                                   (exp_id,))]
         all_sets = []
@@ -471,6 +471,18 @@ def _register_routes(app):
                                JOIN annotation_sets s ON s.id=e.set_id
                                WHERE s.experiment_id=? AND e.deleted=0 GROUP BY e.set_id, e.recording_id""", (exp_id,))
         set_name = {s_["id"]: s_["name"] for s_ in sets}
+        from . import algorithms as AL
+        for s_ in sets:                     # which algorithm and checkpoint made an NN set
+            src = jload(s_.get("source_json"), {}) or {}
+            s_["algo"] = s_["algo_title"] = None
+            if s_["kind"] == "nn":
+                algo = src.get("algorithm") or "NN1"
+                s_["algo"] = " · ".join(x for x in (algo, src.get("model_file") or (src.get("model") and src["model"] + ".pt"))
+                                        if x)
+                s_["algo_title"] = (f"{AL.label(algo)} with checkpoint {src.get('model_file') or src.get('model')} "
+                                    f"(sha256 {str(src.get('model_sha256') or '')[:12]})"
+                                    + (f", run {fmt_ts(src['run_at'])} by {src.get('run_by')}" if src.get("run_at") else "")
+                                    + (f", on the windows of {src['source_set_name']}" if src.get("source_set_name") else ""))
         for s_ in sets:
             s_["per_rec"] = {p["recording_id"]: p["n"] for p in per if p["set_id"] == s_["id"]}
         for r in recs:
@@ -480,6 +492,7 @@ def _register_routes(app):
                             key=lambda x: ["DC", "AC", "AOM", "AC-AOM", "baseline", "other"].index(x)
                             if x in ["DC", "AC", "AOM", "AC-AOM", "baseline", "other"] else 99)
         return render_template("experiment.html", exp=exp, recs=recs, sets=sets, runs=runs, models=models,
+                               algorithms=AL.ALGORITHMS, default_algorithm=AL.DEFAULT_ALGORITHM,
                                can_delete_exp=auth.can_delete_experiment(current_user, exp),
                                can_delete_recs=auth.can_delete_experiment(current_user, exp),
                                conditions=conditions,
@@ -506,7 +519,7 @@ def _register_routes(app):
         with db() as con:
             runs = rows(con, "SELECT id, name, status, final_k, k_bic, n_events, created_by, created_at, job_id "
                              "FROM cluster_runs WHERE experiment_id=? ORDER BY id", (exp_id,))
-            models = rows(con, "SELECT id, name, is_default FROM models ORDER BY id")
+            models = rows(con, "SELECT id, name, is_default, algorithm FROM models ORDER BY id")
         return jsonify({"experiment": exp, "recordings": recs, "sets": sets, "cluster_runs": runs, "models": models})
 
     @app.post("/experiments/<int:exp_id>/edit")
@@ -598,10 +611,8 @@ def _register_routes(app):
         elif purpose == "bundle":
             if not name.lower().endswith(".zip"):
                 return jsonify({"error": "Bundles must be .zip files."}), 400
-        elif purpose == "model":
-            if not current_user.is_admin:
-                abort(403)
-            if not name.lower().endswith(".pt"):
+        elif purpose == "model":           # everyone may add checkpoints (0.1.25: to compare algorithms)
+            if not name.lower().endswith((".pt", ".pth")):
                 return jsonify({"error": "Models must be .pt files."}), 400
         elif purpose == "file":
             target = Path(d.get("dir") or "")
@@ -711,7 +722,12 @@ def _register_routes(app):
                     pass
                 result = {"path": str(dest)}
             else:  # model
-                result = _register_model(pp, meta["filename"])
+                try:
+                    result = _register_model(pp, meta["filename"])
+                except ValueError:
+                    mp.unlink(missing_ok=True)      # a rejected checkpoint is not kept
+                    pp.unlink(missing_ok=True)
+                    raise
         except ValueError as e:
             return jsonify({"error": str(e)}), 409
         mp.unlink(missing_ok=True)
@@ -720,8 +736,16 @@ def _register_routes(app):
 
     def _register_model(path, filename):
         import hashlib
+        from .algorithms import WRONG_CHECKPOINT, detect_checkpoint
+        algo = detect_checkpoint(path)
+        if algo is None:
+            raise ValueError(WRONG_CHECKPOINT)
         h = hashlib.sha256(Path(path).read_bytes()).hexdigest()
         name = Path(filename).stem
+        with db() as con:
+            ex = one(con, "SELECT name FROM models WHERE sha256=?", (h,))
+        if ex:
+            raise ValueError(f"This checkpoint is already registered as '{ex['name']}'.")
         dest = c.MODELS_DIR / f"{name}_{h[:8]}.pt"
         shutil.move(str(path), dest)
         with db() as con:
@@ -729,11 +753,11 @@ def _register_routes(app):
             while one(con, "SELECT id FROM models WHERE name=?", (name,)):
                 name = f"{base}_{i}"
                 i += 1
-            first = one(con, "SELECT COUNT(*) AS n FROM models")["n"] == 0
-            cur = con.execute("INSERT INTO models(name, path, sha256, is_default, uploaded_by, created_at) "
-                              "VALUES (?,?,?,?,?,?)", (name, str(dest), h, 1 if first else 0,
-                                                       current_user.username, now()))
-        return {"model_id": cur.lastrowid, "name": name}
+            first = one(con, "SELECT COUNT(*) AS n FROM models WHERE algorithm=?", (algo,))["n"] == 0
+            cur = con.execute("INSERT INTO models(name, path, sha256, is_default, uploaded_by, created_at, algorithm, "
+                              "filename) VALUES (?,?,?,?,?,?,?,?)", (name, str(dest), h, 1 if first else 0,
+                                                                     current_user.username, now(), algo, filename))
+        return {"model_id": cur.lastrowid, "name": name, "algorithm": algo}
 
     # ------------------------------------------------------------- server-folder import
     @app.get("/api/browse")
@@ -1002,7 +1026,14 @@ def _register_routes(app):
     def run_nn(exp_id):
         get_exp_or_404(exp_id)
         s = get_set_or_404(int(request.form["source_set_id"]))
-        jid = jobs.enqueue("nn", {"source_set_id": s["id"], "model_id": int(request.form["model_id"]),
+        from . import algorithms as AL
+        algo = request.form.get("algorithm") or AL.DEFAULT_ALGORITHM
+        with db() as con:
+            m = one(con, "SELECT * FROM models WHERE id=?", (int(request.form.get("model_id") or 0),))
+        if algo not in AL.ALGORITHMS or m is None or m.get("algorithm") != algo:
+            flash(f"Pick a checkpoint that belongs to {algo} (Models page).", "error")
+            return back()
+        jid = jobs.enqueue("nn", {"source_set_id": s["id"], "model_id": m["id"], "algorithm": algo,
                                   "out_name": request.form.get("out_name", "").strip() or None},
                            current_user.username, exp_id)
         flash(f"NN job #{jid} queued. Results appear as a new annotation set when it finishes.", "ok")
@@ -1027,6 +1058,7 @@ def _register_routes(app):
                   "duration_min": fnum("duration_min", 0.0), "duration_max": fnum("duration_max", 0.0),
                   "n_boot": int(fnum("n_boot", 25)), "min_cluster_pct": fnum("min_cluster_pct", 0.0),
                   "impute": bool(request.form.get("impute")),
+                  "include_review": bool(request.form.get("include_review")),
                   "features": request.form.getlist("features") or None}
         name = request.form.get("name", "").strip() or f"Clustering {time.strftime('%Y-%m-%d %H:%M')}"
         conds = [x for x in request.form.getlist("conditions") if x]
@@ -1776,23 +1808,33 @@ def _register_routes(app):
     # ------------------------------------------------------------- models
     @app.get("/models")
     def models_page():
+        from . import algorithms as AL
         with db() as con:
-            ms = rows(con, "SELECT * FROM models ORDER BY name")
-        return render_template("models.html", models=ms)
+            ms = rows(con, "SELECT * FROM models ORDER BY algorithm, name")
+        for m in ms:
+            m["can_delete"] = current_user.is_admin or (
+                (m["uploaded_by"] or "").lower() == current_user.username.lower() and not m["is_default"])
+        return render_template("models.html", models=ms, algorithms=AL.ALGORITHMS)
 
     @app.post("/models/<int:model_id>/default")
     @admin_required
     def model_default(model_id):
         with db() as con, tx(con):
-            con.execute("UPDATE models SET is_default=0")
-            con.execute("UPDATE models SET is_default=1 WHERE id=?", (model_id,))
+            m = one(con, "SELECT * FROM models WHERE id=?", (model_id,))
+            if m and m.get("algorithm") and m["algorithm"] != "unknown":   # one default per algorithm
+                con.execute("UPDATE models SET is_default=(id=?) WHERE algorithm=?", (model_id, m["algorithm"]))
         return back()
 
     @app.post("/models/<int:model_id>/delete")
-    @admin_required
     def model_delete(model_id):
         with db() as con:
             m = one(con, "SELECT * FROM models WHERE id=?", (model_id,))
+        if not m:
+            abort(404)
+        if not (current_user.is_admin or ((m["uploaded_by"] or "").lower() == current_user.username.lower()
+                                          and not m["is_default"])):
+            abort(403)              # users delete the checkpoints they added; the defaults only an admin
+        with db() as con:
             con.execute("DELETE FROM models WHERE id=?", (model_id,))
         if m and m["path"].startswith(str(c.MODELS_DIR)):
             Path(m["path"]).unlink(missing_ok=True)
@@ -1804,7 +1846,7 @@ def _register_routes(app):
             m = one(con, "SELECT * FROM models WHERE id=?", (model_id,))
         if not m:
             abort(404)
-        return send_file(m["path"], as_attachment=True, download_name=f"{m['name']}.pt")
+        return send_file(m["path"], as_attachment=True, download_name=m.get("filename") or f"{m['name']}.pt")
 
     # ------------------------------------------------------------- admin
     @app.get("/admin")

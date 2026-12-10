@@ -1,4 +1,4 @@
-"""Load the original NeuralNetwork.py / clustering.py unmodified.
+"""Load the original NeuralNetwork.py, NeuralNetwork2.py and clustering.py unmodified.
 
 Both scripts import tkinter for their desktop GUIs. The server never calls those
 GUI functions, so if tkinter is not installed a harmless stub module is inserted
@@ -45,6 +45,11 @@ def _load(name, filename):
 
 def neuralnetwork():
     return _load("nn", "NeuralNetwork.py")
+
+
+def neuralnetwork2():
+    """NN2 (0.1.25): the CNN + guard-layer landmark detector, NeuralNetwork2.py."""
+    return _load("nn2", "NeuralNetwork2.py")
 
 
 def clustering():

@@ -7,6 +7,8 @@ moved points is annotations.update_event with the values read from the display s
 "editing un-suppresses" are shared.
 
 Flags (QC_RULES):
+  review   the algorithm that made the event (NN2) was unsure about it (review_required, 0.1.25); a save
+           or Confirm in the QC editor clears it
   red      entry spike (E1/E2) in the second half of the event's window
            exit spike (E3/E4) in the first half of the window
   warning  landmarks out of order (O1 > O2 > O3 or E1 > E2 > E3 > E4)
@@ -41,6 +43,7 @@ ELEC_VAL = {"entry_base_t": "entry_base", "entry_peak_t": "entry_peak", "exit_pe
 MOVABLE = [f for _, f in POINTS + WINDOW]
 LABEL = {f: lab for lab, f in POINTS} | {"window_start": "window start", "window_end": "window end"}
 QC_RULES = ("red: entry spike in the second half of the window; exit spike in the first half. "
+            "review required: the algorithm (NN2) was unsure; Save or Confirm clears it. "
             "warning: landmarks out of order; not fully tagged.")
 
 
@@ -62,8 +65,11 @@ def span(e):
 
 
 def flags(e):
-    """[(level, text)] for one event; level 'red' or 'warn'."""
+    """[(level, text)] for one event; level 'red', 'review' or 'warn'."""
     out = []
+    if e.get("review_required"):
+        note = (e.get("review_note") or "").strip()
+        out.append(("review", "review required" + (f": {note}" if note and note != "review required" else "")))
     a, b, has_win = span(e)
     t = {lab: _num(e.get(f)) for lab, f in POINTS}
     if a is not None:
@@ -233,6 +239,7 @@ def event_list(set_id, run=None, k=None):
             "file": recs.get(e["recording_id"], {}).get("file_name", ""),
             "flags": [{"level": lv, "text": tx} for lv, tx in fl],
             "red": sum(1 for lv, _ in fl if lv == "red"), "warn": sum(1 for lv, _ in fl if lv == "warn"),
+            "review": sum(1 for lv, _ in fl if lv == "review"),
             "suppressed": int(e.get("suppressed") or 0), "suppress_reason": e.get("suppress_reason"),
             "marked": int(e.get("marked") or 0), "mark_note": e.get("mark_note"),
             "reviewed": bool(e.get("reviewed_at")), "reviewed_by": e.get("reviewed_by"),
@@ -240,7 +247,7 @@ def event_list(set_id, run=None, k=None):
             "modified": bool(md.get("modified")), "modified_by": md.get("by") if md.get("modified") else None,
             "editors": md.get("editors") if md.get("modified") else None,
         })
-    out.sort(key=lambda r: (-r["red"], -r["warn"], -(r["dist"] if r["dist"] is not None else -1.0),
+    out.sort(key=lambda r: (-r["red"], -r["review"], -r["warn"], -(r["dist"] if r["dist"] is not None else -1.0),
                             r["file"], r["event_no"] if r["event_no"] is not None else 1e18, r["id"]))
     return out
 
@@ -262,6 +269,7 @@ def event_detail(e, formula):
             "suppressed": int(e.get("suppressed") or 0), "suppress_reason": e.get("suppress_reason"),
             "marked": int(e.get("marked") or 0), "mark_note": e.get("mark_note"),
             "reviewed": bool(e.get("reviewed_at")), "updated_by": e.get("updated_by"),
+            "review_required": int(e.get("review_required") or 0), "review_note": e.get("review_note"),
             "qc": qc_mods([e]).get(e["id"])}
 
 
@@ -336,8 +344,16 @@ def preview(e, times, formula):
 
 
 def save(e, times, version, user, formula):
+    """Save moved points (a QC edit). A save, or a Save with nothing moved ("Confirm"), of an event the
+    algorithm was unsure about clears review_required: a person has checked it."""
     upd = values_for(e, times)
-    if not upd:
-        return event_detail(A.get_event(e["id"]), formula), False
-    e2 = A.update_event(e["id"], upd, version, user, action="qc")
-    return event_detail(e2, formula), True
+    changed = False
+    if upd:
+        e = A.update_event(e["id"], upd, version, user, action="qc")
+        changed = True
+    elif e.get("review_required") and version is not None and int(e["version"]) != int(version):
+        raise A.ConflictError(f"This event was changed by {e['updated_by']} — reloaded the latest version.")
+    if e.get("review_required"):
+        A.clear_review(e["id"], user)
+        changed = True
+    return event_detail(A.get_event(e["id"]), formula), changed

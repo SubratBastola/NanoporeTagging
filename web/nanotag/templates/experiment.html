@@ -139,7 +139,8 @@
         <details class="small"><summary>rename</summary>
           <form method="post" action="{{ url_for('set_rename', set_id=s.id) }}" class="row">
             <input type="text" name="name" value="{{ s.name }}"><button>Rename</button></form></details></td>
-      <td>{{ s.kind }}<div class="muted small">{{ 'NN formulas' if s.formula == 'nn' else 'Tagger formulas' }}</div></td>
+      <td>{{ s.kind }}<div class="muted small">{{ 'NN formulas' if s.formula == 'nn' else 'Tagger formulas' }}</div>
+        {% if s.algo %}<div class="small" title="{{ s.algo_title }}">{{ s.algo }}</div>{% endif %}</td>
       <td><b>{{ s.n_events }}</b>
         {% if s.per_rec %}<details class="small"><summary>{{ s.per_rec|length }} of {{ recs|length }} recordings</summary>
           <table style="white-space:nowrap;border-collapse:collapse">{% for r in recs %}<tr>
@@ -229,15 +230,36 @@
     <div class="row">
       <label>Event windows from
         <select name="source_set_id">{% for s in sets %}<option value="{{ s.id }}" {% if s.id == nn_pre %}selected{% endif %}>{{ s.name }} ({{ s.n_events }} events)</option>{% endfor %}</select></label>
-      <label>Model
-        <select name="model_id">{% for m in models %}<option value="{{ m.id }}">{{ m.name }}{% if m.is_default %} (default){% endif %}</option>{% endfor %}</select></label>
+      <label>Algorithm
+        <select name="algorithm" id="nn-algo">{% for key, a in algorithms.items() %}<option value="{{ key }}"{% if key == default_algorithm %} selected{% endif %}>{{ a.label }}</option>{% endfor %}</select></label>
+      <label>Checkpoint
+        <select name="model_id" id="nn-model">{% for m in models if m.algorithm in algorithms %}<option value="{{ m.id }}" data-algo="{{ m.algorithm }}"{% if m.is_default %} data-default="1"{% endif %}>{{ m.name }}{% if m.is_default %} (default){% endif %}</option>{% endfor %}</select></label>
       <input type="text" name="out_name" placeholder="Output set name (optional)">
       <button class="act primary"><span class="ic">🧠</span>Run neural network</button>
     </div>
   </form>
-  <p class="muted small">Runs NeuralNetwork.py's pipeline unchanged on every event window, reading each ABF once, with this
-    experiment's channel roles. The result is a <b>new annotation set</b> (formula: NN) you can review and edit in the Tagger.
-    Progress is shown under the Jobs tab. Other checkpoints: <a href="{{ url_for('models_page') }}">Models</a>.</p>
+  <script>
+  (function () {
+    var a = document.getElementById('nn-algo'), m = document.getElementById('nn-model');
+    function sync() {
+      var first = null, def = null;
+      Array.prototype.forEach.call(m.options, function (o) {
+        var on = o.dataset.algo === a.value; o.hidden = !on; o.disabled = !on;
+        if (on && !first) first = o; if (on && o.dataset.default) def = o;
+      });
+      if (!m.selectedOptions.length || m.selectedOptions[0].disabled) (def || first || {}).selected = true;
+      m.title = (def || first) ? '' : 'No checkpoint for this algorithm yet (Models page)';
+    }
+    a.addEventListener('change', function () { Array.prototype.forEach.call(m.options, function (o) { o.selected = false; }); sync(); });
+    sync();
+  })();
+  </script>
+  <p class="muted small">Runs the chosen algorithm's script unchanged on every event window, reading each ABF once, with this
+    experiment's channel roles. <b>NN1</b> is NeuralNetwork.py, <b>NN2</b> is NeuralNetwork2.py (CNN + guard layer). The result
+    is a <b>new annotation set</b> (formula: NN) named after the algorithm, checkpoint, source set, date and you, for example
+    <i>NN2 · best_opt_strict2 · on Event CSVs · 2026-12-10 14:05 · oguz</i>. NN2 marks the events it is unsure about
+    <b>review required</b>: they keep NN2's guesses, are listed in Quality control, and are left out of clustering until
+    someone saves or confirms them there. Progress is shown under the Jobs tab. Checkpoints: <a href="{{ url_for('models_page') }}">Models</a>.</p>
   {% elif not sets %}<p class="muted">Import or create an annotation set with event windows first (Annotations tab).</p>
   {% else %}<p class="muted">No model registered — an admin can upload a .pt checkpoint on the <a href="{{ url_for('models_page') }}">Models</a> page.</p>{% endif %}
 </div>
@@ -260,6 +282,8 @@
       Max duration (s, 0 = none) <input type="number" name="duration_max" value="0" step="0.1" min="0" style="width:80px">
       Min cluster size (%) <input type="number" name="min_cluster_pct" value="0" step="0.5" min="0" max="50" style="width:70px">
       <label><input type="checkbox" name="impute" value="1" checked> median-impute partial NA</label>
+      <label title="Events an algorithm (NN2) was unsure about and nobody has saved or confirmed in Quality control yet"><input
+        type="checkbox" name="include_review" value="1"> include review_required traps</label>
     </div>
     {% if conditions|length > 1 or (conditions and conditions[0] != 'other') %}
     <div class="row feat" style="margin-top:6px"><b class="small">Conditions:</b>

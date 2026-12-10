@@ -97,6 +97,7 @@
       }).join('') + '</select></label>';
     h += '<label id="qc-cl-l" style="display:none">Cluster <select id="qc-cl"></select></label>';
     h += '<label>Show <select id="qc-show">' + [['all', 'all events'], ['flagged', 'red flags and warnings'], ['red', 'red flags'],
+      ['review', 'review required'],
       ['warn', 'warnings'], ['unreviewed', 'not reviewed'], ['reviewed', 'reviewed'], ['suppressed', 'suppressed'],
       ['marked', 'marked'], ['modified', 'modified in QC']].map(function (o) { return '<option value="' + o[0] + '">' + o[1] + '</option>'; }).join('') + '</select></label>';
     h += '<label>File <select id="qc-file"><option value="">all files</option></select></label>';
@@ -163,7 +164,8 @@
     if (F.file && e.file !== F.file) return false;
     if (F.cluster !== '' && RUN && String(e.cluster) !== F.cluster) return false;
     switch (F.show) {
-      case 'flagged': return e.red + e.warn > 0;
+      case 'flagged': return e.red + e.warn + (e.review || 0) > 0;
+      case 'review': return !!e.review;
       case 'red': return e.red > 0;
       case 'warn': return e.warn > 0;
       case 'unreviewed': return !e.reviewed;
@@ -182,10 +184,12 @@
     progress();
   }
   function progress() {
-    var n = LIST.length, rev = 0, red = 0, warn = 0, sup = 0, mk = 0, mod = 0;
-    LIST.forEach(function (e) { rev += e.reviewed ? 1 : 0; red += e.red ? 1 : 0; warn += (!e.red && e.warn) ? 1 : 0;
+    var n = LIST.length, rev = 0, red = 0, warn = 0, sup = 0, mk = 0, mod = 0, rq = 0;
+    LIST.forEach(function (e) { rev += e.reviewed ? 1 : 0; red += e.red ? 1 : 0; warn += (!e.red && !e.review && e.warn) ? 1 : 0;
+      rq += e.review ? 1 : 0;
       sup += e.suppressed ? 1 : 0; mk += e.marked ? 1 : 0; mod += e.modified ? 1 : 0; });
-    $('qc-prog').innerHTML = '<b>' + rev + '</b> of ' + n + ' reviewed · <b class="red">' + red + '</b> with red flags · <b class="warn">' +
+    $('qc-prog').innerHTML = '<b>' + rev + '</b> of ' + n + ' reviewed · <b class="red">' + red + '</b> with red flags · ' +
+      (rq ? '<b class="review">' + rq + '</b> review required (left out of clustering) · ' : '') + '<b class="warn">' +
       warn + '</b> with warnings only · ' + sup + ' suppressed (left out of clustering) · ' + mk + ' marked · ' + mod + ' modified in QC' +
       (VIEW.length !== n ? ' · showing ' + VIEW.length : '') +
       (RUN ? ' · ordered by distance from the cluster median in <i>' + esc(RUN.name) + '</i> at K = ' + RUN.k +
@@ -210,7 +214,8 @@
   }
   function fillCard(c, e) {
     c.classList.toggle('red', e.red > 0);
-    c.classList.toggle('warn', !e.red && e.warn > 0);
+    c.classList.toggle('review', !e.red && (e.review || 0) > 0);
+    c.classList.toggle('warn', !e.red && !e.review && e.warn > 0);
     c.classList.toggle('sup', !!e.suppressed);
     var fl = e.flags[0];
     var cl = RUN && e.cluster != null ? '<span class="qc-dot" style="background:' + RUN.colors[e.cluster] + '"></span>' +
@@ -319,6 +324,7 @@
     if (!e) return;
     e.flags = ev.flags; e.red = ev.flags.filter(function (f) { return f.level === 'red'; }).length;
     e.warn = ev.flags.filter(function (f) { return f.level === 'warn'; }).length;
+    e.review = ev.flags.filter(function (f) { return f.level === 'review'; }).length;
     e.suppressed = ev.suppressed; e.suppress_reason = ev.suppress_reason; e.marked = ev.marked; e.mark_note = ev.mark_note;
     e.reviewed = ev.reviewed; e.version = ev.version;
     if (ev.qc !== undefined) {
@@ -486,8 +492,12 @@
     var ro = !CAN || !ED || !ED.e;
     ['qe-save', 'qe-revert', 'qe-sup', 'qe-mark', 'qe-del'].forEach(function (id) { $(id).disabled = ro; });
     if (!ED || !ED.e) return;
-    $('qe-save').classList.toggle('dirty', !!ED.dirty);
-    $('qe-save').disabled = ro || !ED.dirty;
+    var confirm = !ED.dirty && !!ED.e.review_required;     // nothing moved: Save confirms NN2's guesses
+    $('qe-save').classList.toggle('dirty', !!ED.dirty || confirm);
+    $('qe-save').disabled = ro || !(ED.dirty || confirm);
+    $('qe-save').textContent = confirm ? 'Confirm' : 'Save';
+    $('qe-save').title = confirm ? 'The algorithm was unsure about this event: confirm its points as they are (Enter). ' +
+      'It then counts in clustering.' : 'Save the moved points (Enter)';
     $('qe-sup').textContent = ED.e.suppressed ? 'Un-suppress' : 'Suppress';
     $('qe-mark').textContent = ED.e.marked ? 'Unmark' : 'Mark';
     $('qe-del').textContent = ED.armed ? 'Click again to delete' : 'Delete';
@@ -745,15 +755,18 @@
   // ---- actions
   function save() {
     if (!ED || !ED.e || !CAN) return Promise.resolve(true);
-    if (!ED.dirty) { msg('Nothing to save.'); return Promise.resolve(true); }
+    var confirming = !ED.dirty && !!ED.e.review_required;
+    if (!ED.dirty && !confirming) { msg('Nothing to save.'); return Promise.resolve(true); }
     var id = ED.e.id;
-    msg('Saving…');
+    msg(confirming ? 'Confirming…' : 'Saving…');
     return api(U.event + id + '/save', {times: ED.times, version: ED.e.version}).then(function (d) {
       if (!ED || ED.e.id !== id) return true;
       ED.e = d.event; ED.times = Object.assign({}, d.event.times); ED.meas = d.event.derived; ED.flags = d.event.flags;
       ED.dirty = false; ED.saved = ED.saved || d.changed;
       remember(d.event); updateItem(d.event); side(); buttons(); draw();
-      msg(d.changed ? 'Saved.' + (ED.snap.suppressed && !d.event.suppressed ? ' Editing put the event back into clustering (un-suppressed).' : '') : 'Nothing changed.');
+      msg(confirming ? 'Confirmed: checked by a person, it counts in clustering now.' :
+          d.changed ? 'Saved.' + (ED.snap.suppressed && !d.event.suppressed ? ' Editing put the event back into clustering (un-suppressed).' : '') +
+          (ED.snap.review_required && !d.event.review_required ? ' No longer review required.' : '') : 'Nothing changed.');
       return true;
     }, function (e) {
       msg('Not saved: ' + e.message, true);

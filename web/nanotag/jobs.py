@@ -301,22 +301,20 @@ def _fnum(v):
 
 
 def job_nn(params, ctx, job):
-    import torch
-    from . import vendor
+    """Run a landmark algorithm (algorithms.py: NN1, NN2, ...) on every window of a set -> a new set."""
+    from . import algorithms as AL
     from .abfio import open_abf
 
-    NN = vendor.neuralnetwork()
-    NN.set_seed()
-    torch.set_num_threads(max(1, cfg().TORCH_THREADS))
     src_set = A.get_set(int(params["source_set_id"]))
     exp_id = src_set["experiment_id"]
     with db() as con:
         model = one(con, "SELECT * FROM models WHERE id=?", (int(params["model_id"]),))
         recs = {r["id"]: r for r in rows(con, "SELECT * FROM recordings WHERE experiment_id=?", (exp_id,))}
-    ctx.log(f"Model: {model['name']} ({model['path']}) on device {NN.DEVICE}")
-    ck = torch.load(model["path"], map_location="cpu")
-    net = NN.StrongOpt1D().to(NN.DEVICE).eval()
-    net.load_state_dict(ck["model"])
+    algo = params.get("algorithm") or model.get("algorithm") or AL.DEFAULT_ALGORITHM
+    if model.get("algorithm") and model["algorithm"] != algo:
+        raise ValueError(f"Checkpoint {model['name']} belongs to {model['algorithm']}, not {algo}.")
+    ctx.log(f"Model: {model['name']} ({model['path']})")
+    runner = AL.RUNNERS[algo](model["path"], ctx.log)
 
     evs = A.list_events(src_set["id"])
     only = set(int(x) for x in params.get("recording_ids") or [])
@@ -329,15 +327,20 @@ def job_nn(params, ctx, job):
     if total == 0:
         raise ValueError("The source annotation set has no events to process.")
 
-    out_name = A.unique_set_name(exp_id, params.get("out_name") or f"NN {model['name']} on {src_set['name']}")
+    t_run = time.time()
+    out_name = A.unique_set_name(exp_id, params.get("out_name") or
+                                 AL.set_name(algo, model["name"], src_set["name"], job["created_by"], t_run))
     out_id = A.create_set(exp_id, out_name, job["created_by"], kind="nn", formula="nn",
-                          source={"job_id": job["id"], "model": model["name"], "model_sha256": model["sha256"],
+                          source={"job_id": job["id"], "algorithm": algo, "script": AL.ALGORITHMS[algo]["script"],
+                                  "script_sha256": AL.script_sha256(algo), "model": model["name"],
+                                  "model_file": model.get("filename") or f"{model['name']}.pt",
+                                  "model_sha256": model["sha256"], "run_at": t_run, "run_by": job["created_by"],
                                   "source_set_id": src_set["id"], "source_set_name": src_set["name"]})
     ctx.log(f"Output set: '{out_name}' (id {out_id}); {total} event(s) in {len(by_rec)} recording(s)")
 
     tmp = Path(tempfile.mkdtemp(prefix=f"nn_job{job['id']}_", dir=str(cfg().JOBS_DIR)))
     done = 0
-    stats = {"ok": 0, "failed": 0, "no_window": 0}
+    stats = {"ok": 0, "failed": 0, "no_window": 0, "review_required": 0}
     try:
         for rec_id, lst in by_rec.items():
             rec = recs[rec_id]
@@ -352,9 +355,8 @@ def job_nn(params, ctx, job):
                 continue
             abf = open_abf(rec["abf_path"], load_data=True)
             fs = float(abf.dataRate)
-            ranges = NN.resolve_sweep_range(abf)
-            NN.USE_FIXED_CHANNELS = True
-            NN.CH_ELEC, NN.CH_OPT, NN.CH_OPTREF = int(rec["role_elec"]), int(rec["role_opt"]), int(rec["role_optref"])
+            ranges = runner.resolve_sweep_range(abf)
+            runner.prepare_recording(rec)
             out = []
             for e in lst:
                 if e.get("window_start") is None or e.get("window_end") is None:
@@ -364,17 +366,10 @@ def job_nn(params, ctx, job):
                 row = {"event_id": e["event_no"], "file_name": rec["file_name"], "sensor": e.get("sensor"),
                        "analytes": e.get("analytes"), "solution": e.get("solution"),
                        "window_start": e["window_start"], "window_end": e["window_end"]}
-                npz = NN.npz_path_for(str(tmp), base, e["event_no"])
                 try:
-                    NN.build_npz_for_row(abf, fs, ranges, base, row, npz)
-                except Exception as ex:
-                    out.append(_nn_blank(e, f"npz build failed: {ex}"))
-                    stats["failed"] += 1
-                    continue
-                try:
-                    pred = NN.run_inference_on_npz(net, npz)
-                except Exception as ex:
-                    out.append(_nn_blank(e, f"infer fail: {ex}"))
+                    pred, _ = runner.run(abf, fs, ranges, base, row, tmp)
+                except Exception as ex:     # noqa: BLE001
+                    out.append(_nn_blank(e, str(ex)))
                     stats["failed"] += 1
                     continue
                 ev = {k: _fnum(pred.get(v)) for k, v in PRED_MAP.items()}
@@ -383,6 +378,9 @@ def job_nn(params, ctx, job):
                            "analytes": e.get("analytes"), "solution": e.get("solution"),
                            "notes": pred.get("notes")})
                 ev["derived"] = {c: _fnum(pred.get(c)) for c in legacy.DERIVED_COLS}
+                if algo != "NN1":
+                    ev.update(AL.review_fields(pred))
+                    stats["review_required"] += ev["review_required"]
                 out.append(ev)
                 stats["ok"] += 1
                 done += 1
@@ -393,6 +391,8 @@ def job_nn(params, ctx, job):
             ctx.log(f"  saved {len(out)} row(s)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    if algo == "NN1":
+        stats.pop("review_required")
     ctx.log(f"Done: {stats}")
     return {"set_id": out_id, "set_name": out_name, **stats}
 
@@ -434,6 +434,13 @@ def job_cluster(params, ctx, job):
         if supp:
             ctx.log(f"Set '{s['name']}': {len(supp)} suppressed event(s) left out (quality control)")
             evs = [e for e in evs if not e.get("suppressed")]
+        rev = [e for e in evs if e.get("review_required")]
+        if rev and not p.get("include_review"):
+            ctx.log(f"Set '{s['name']}': {len(rev)} review_required event(s) left out (not checked in quality control "
+                    f"yet; tick 'include review_required traps' to cluster them)")
+            evs = [e for e in evs if not e.get("review_required")]
+        elif rev:
+            ctx.log(f"Set '{s['name']}': {len(rev)} review_required event(s) included")
         by_rec = {}
         for e in evs:
             by_rec.setdefault(e["recording_id"], []).append(e)

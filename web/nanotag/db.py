@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from .config import cfg
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS users (
@@ -279,11 +279,51 @@ def migrate(con=None):
             con.execute("INSERT OR IGNORE INTO site_meta(key, value) VALUES ('qc_tracking_since', ?)",
                         (repr(time.time()),))
             con.execute("PRAGMA user_version=6")
-        # future migrations: if v < 7: ...
+        if v < 7:
+            # v7: more than one landmark algorithm (algorithms.py). events: review_required (the algorithm
+            # was unsure: left out of clustering unless a run includes them; a QC save clears it), its note
+            # and the algorithm's per-event audit values. models: which algorithm a checkpoint belongs to
+            # (read from the file) and its original file name; one default checkpoint per algorithm.
+            cols = {r[1] for r in con.execute("PRAGMA table_info(events)")}
+            for name, decl in (("review_required", "INTEGER NOT NULL DEFAULT 0"), ("review_note", "TEXT"),
+                               ("algo_json", "TEXT")):
+                if name not in cols:
+                    con.execute(f"ALTER TABLE events ADD COLUMN {name} {decl}")
+            cols = {r[1] for r in con.execute("PRAGMA table_info(models)")}
+            for name in ("algorithm", "filename"):
+                if name not in cols:
+                    con.execute(f"ALTER TABLE models ADD COLUMN {name} TEXT")
+            classify_models(con)
+            con.execute("PRAGMA user_version=7")
+        # future migrations: if v < 8: ...
         return con.execute("PRAGMA user_version").fetchone()[0]
     finally:
         if own:
             con.close()
+
+
+def classify_models(con):
+    """Give every registered checkpoint its algorithm (from the file) and each algorithm one default."""
+    from .algorithms import ALGORITHMS, detect_checkpoint
+    cur = con.execute("SELECT * FROM models ORDER BY id")       # any connection (row factory or not)
+    names = [d[0] for d in cur.description]
+    ms = [dict(zip(names, tuple(r))) for r in cur.fetchall()]
+    for m in ms:
+        if not m.get("algorithm"):
+            m["algorithm"] = detect_checkpoint(m["path"]) or "unknown"
+            con.execute("UPDATE models SET algorithm=? WHERE id=?", (m["algorithm"], m["id"]))
+        if not m.get("filename"):
+            con.execute("UPDATE models SET filename=? WHERE id=?", (f"{m['name']}.pt", m["id"]))
+    for algo, spec in ALGORITHMS.items():
+        mine = [m for m in ms if m["algorithm"] == algo]
+        if not mine:
+            continue
+        defs = [m for m in mine if m["is_default"]]
+        keep = defs[-1] if defs else (next((m for m in mine if f"{m['name']}.pt" == spec["default_checkpoint"]), None)
+                                      or mine[0])
+        for m in mine:
+            con.execute("UPDATE models SET is_default=? WHERE id=?", (1 if m["id"] == keep["id"] else 0, m["id"]))
+    con.execute("UPDATE models SET is_default=0 WHERE algorithm='unknown'")
 
 
 def row_to_dict(r):

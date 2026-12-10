@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.24.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.25.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.24.tar.gz
-cd nanotag-0.1.24
+tar xzf nanotag-0.1.25.tar.gz
+cd nanotag-0.1.25
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -263,10 +263,43 @@ An annotation set is a named collection of events across all recordings of the e
 
 ### Step 3: NN
 
-Pick the set that holds the windows and a model. This runs NeuralNetwork.py's own
-`build_npz_for_row` and `run_inference_on_npz` on every window, reading each ABF once. The result is
-a new annotation set that you review in the Tagger. Admins can upload other `.pt` checkpoints on the
-**Models** page.
+Pick the set that holds the windows, an **algorithm** and a **checkpoint**. Each algorithm is one of
+the developer's scripts, kept unchanged in `vendor/`:
+
+| Algorithm | Script | Default checkpoint |
+|---|---|---|
+| **NN1** (the default) | `vendor/NeuralNetwork.py`: StrongOpt1D optical model, z-score edges and refinement | `best_opt_strict.pt` |
+| **NN2** | `vendor/NeuralNetwork2.py`: optical and electrical CNNs with a guard layer | `best_opt_strict2.pt` |
+
+The job runs the script's own functions on every window (NN1: `build_npz_for_row` and
+`run_inference_on_npz`; NN2: `build_npz_for_row` and its `GuardedDetector`), reading each ABF once.
+The result is a new annotation set named after what made it, for example
+`NN2 · best_opt_strict2 · on Event CSVs · 2026-12-10 14:05 · oguz`. The set also records the script's
+and the checkpoint's SHA-256, the checkpoint's file name, the source set, and who ran it when; the
+Annotations tab shows the algorithm and checkpoint under the set's kind (point at it for the rest).
+Sets made before 0.1.25 are shown as NN1.
+
+**review_required (NN2).** NN2 checks its own answers and leaves out the landmarks of a channel it is
+unsure about. NanoTag keeps those guesses as the event's landmarks, with NN2's own formulas for the
+levels and features, and marks the event **review required** with NN2's note (for example "neural
+optical uncertain"). These events:
+
+- are listed in Quality control right after the red flags (**Show: review required**);
+- are left out of clustering unless you tick **include review_required traps** (the job's log says
+  how many);
+- stop being review required when someone saves them in the QC editor. If the points are right as
+  they are, the editor's Save button reads **Confirm** (<kbd>Enter</kbd>).
+
+On the synthetic test recordings NN2 placed the short events (0.3–0.6 s) wrongly and marked them
+review required, while the long ones (1–1.6 s) were right. NanoTag gives exactly what
+`NeuralNetwork2.py`'s own `run_landmarks_on_npz` gives on the same windows, so check NN2 against
+hand-tagged events of your own before relying on it.
+
+**Checkpoints** (🧠 **Models**). A checkpoint belongs to one algorithm: NanoTag reads which one from the
+key names in the file (NN1: a `"model"` state_dict; NN2: `"optical"` and `"electrical"`), so the file
+can have any name (`.pt` or `.pth`). Anything else is refused. Everyone can upload checkpoints and
+delete the ones they uploaded; an admin picks each algorithm's default. From the command line:
+`sudo nanotag-admin register-model /path/any_name.pth [--default]`.
 
 ### Step 3b: Quality control
 
@@ -466,7 +499,7 @@ All users can see and edit everything. An admin can:
 | Promote / demote | `sudo nanotag-admin set-role alice admin` |
 | Disable / enable | `sudo nanotag-admin disable alice` |
 | List users | `sudo nanotag-admin list-users` |
-| Register a model | `sudo nanotag-admin register-model /path/model.pt --default` |
+| Register a checkpoint | `sudo nanotag-admin register-model /path/model.pt [--default]` (NN1 or NN2, read from the file; `--default` makes it its algorithm's default) |
 | Backup now | `sudo nanotag-admin backup` (runs nightly at 02:30; kept 30 days in `/srv/nanotag/backups`) |
 | Allow a data folder | `sudo /opt/nanotag/current/deploy/add-import-root.sh /home/oguz/NanoporeTagging` |
 | Import a folder (terminal) | `sudo nanotag-admin import-folder DIR [--dry-run] [--all] [--mode copy]` |
@@ -551,7 +584,8 @@ The updater does the following:
 5. Keeps the last 5 releases.
 
 **Using your own versions of the scripts.** The server runs *unmodified* copies of `NeuralNetwork.py`
-and `clustering.py` from `vendor/`. To use your own edited versions:
+(NN1), `NeuralNetwork2.py` (NN2) and `clustering.py` from `vendor/`. To use your own edited versions
+of `NeuralNetwork.py` (NN1) and `clustering.py`:
 
 ```bash
 sudo ./deploy/update.sh --scripts-dir ~/NanoporeTagging
