@@ -1231,7 +1231,7 @@
     });
   }
   function fillHsec(st, k, L) {
-    var F = PV.man.features.length, all = allIdx(), n = all.length, B = st.body, W = 230, H = 108;
+    var F = PV.man.features.length, all = allIdx(), n = all.length, B = st.body, W = 340, H = 170;
     B.innerHTML = '<div class="nt-note">K = ' + k + '. One histogram per feature, ' + HB + ' bins over the 1st–99th ' +
       'percentile of all ' + n + ' events (values beyond are counted in the end bins). Heights are the share of ' +
       'each group’s own events; grey behind a cluster: all events.</div>';

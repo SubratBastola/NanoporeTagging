@@ -1,4 +1,4 @@
-"""Fix: rule-based guesses of an event's landmarks (0.1.31; O2, E2, E3 0.1.33; O1, O3, E2 0.1.36).
+"""Fix: rule-based guesses of an event's landmarks (0.1.31; O2, E2, E3 0.1.33; O1, O3, E2 0.1.36; E1, E3, E4 0.1.38).
 
 The QC editor's Fix buttons call fix(): the points move as if dragged (nothing is saved; Save keeps them,
 Revert undoes them). The Fix job (jobs.job_fix) does the same for every event of a set and saves the result
@@ -40,10 +40,13 @@ Electrical (E1-E4), from O1 (entry) and O3 (exit):
        E2_AFTER_S (200 ms) after it: the entry spike (0.1.36; jake's E2 is above his E1 in 64 % of his
        events, and upward peaks matched him best: 46 % of the E2s he placed himself within 25 ms, held out,
        against 22 % for the largest excursion of either sign from O1 to 150 ms after it, 0.1.33-0.1.35).
-  E1 = the median level before the spike (median of the 300 ms before the spike starts), placed at the
-       last point before the spike where the signal is at that median.
-  E3 = the point in the 40 ms before O3 farthest from the median level of the 300 ms after O3;
-  E4 = the median level after the exit spike, at the first point after it at that median.
+  E3 = the exit spike: the most prominent peak, up or down, from E3_BEFORE_S (100 ms) before O3 to E3_AFTER_S
+       (250 ms) after it, its prominence divided by (1 + distance from O3 / E3_NEAR_S (100 ms)) so peaks near
+       O3 win (0.1.38; up to 0.1.37 the largest excursion in the 40 ms before O3, which could put E3 and E4
+       a few ms apart).
+  E1 / E4 = the electrical background: from 100 to 400 ms (BASE_GAP_S) before E2 / after E3, which may be
+       outside the window, the point of a 10 ms running mean closest to its median there (0.1.38; up to
+       0.1.37 right next to the spike).
   Both spikes are also given in units of how much the level they are measured from varies (1.4826 x MAD
   of the 300 ms used for E1's / E4's median): the largest wiggle of a range with no spike is around 2-4 of
   these units, a clear spike is well above.
@@ -84,8 +87,11 @@ E2_BEFORE_S = 0.050          # E2: the most prominent upward peak from this long
 E2_AFTER_S = 0.200           # ... to this long after it (0.1.36; 0.0 and 0.150 before)
 E2_SMOOTH_S = 0.0025         # ... of a running mean this long
 E2_SIGN = 1                  # ... upward (-1: downward)
-E3_BEFORE_S = 0.040          # E3: from this long before O3 ...
-E3_AFTER_S = 0.0             # ... to this long after it
+E3_BEFORE_S = 0.100          # E3: the most prominent peak, up or down, from this long before O3 ...
+E3_AFTER_S = 0.250           # ... to this long after it (0.1.38; 0.040 and 0 before) ...
+E3_NEAR_S = 0.100            # ... its prominence divided by (1 + distance from O3 / this)
+BASE_GAP_S = (0.100, 0.400)  # E1: this far before E2, E4: this far after E3 (0.1.38) ...
+BASE_SMOOTH_S = 0.010        # ... at the point of a running mean this long closest to the median there
 PEAK_SMOOTH_S = 0.005        # O2: running mean before taking the highest point
 BASE_S = 0.300               # median level before / after a spike
 ELEC_SMOOTH_S = 0.002        # light running mean on the electrical channel
@@ -305,47 +311,50 @@ def electrical(t, elec, fs, entry_at, exit_at):
     seg = E2_SIGN * e2[idx]
     pk, pr = find_peaks(seg, prominence=0)
     i2 = int(idx[pk[np.argmax(pr["prominences"])]]) if pk.size else int(idx[np.argmax(seg)])
-    sgn = float(E2_SIGN)
-    j = i2
-    while j > 0 and t[j] > s0 - BASE_S and sgn * (e[j] - base_in) > sig:
-        j -= 1
-    spike_from = t[j]
-    med_in = _med(t, e, spike_from - BASE_S, spike_from - 0.005, base_in)
-    sd_in = _spread(t, e, spike_from - BASE_S, spike_from - 0.005, sig)
-    cand = np.nonzero((t >= spike_from - BASE_S) & (t < min(spike_from, t[i2] - gap)))[0]
-    near = cand[np.abs(e[cand] - med_in) <= 0.25 * sig] if cand.size else cand
-    if near.size:
-        i1 = int(near[-1])
-    elif cand.size:
-        i1 = int(cand[np.argmin(np.abs(e[cand] - med_in))])
-    else:
-        i1 = max(0, i2 - 1)
+    # E1 / E4 (0.1.38): the background level, BASE_GAP_S before E2 / after E3 (it may be outside the window):
+    # of a BASE_SMOOTH_S running mean there, the point closest to its median (nearest the spike on ties)
+    wb = max(1, int(round(BASE_SMOOTH_S * fs)))
+    eb = uniform_filter1d(y, wb) if wb > 1 else y
 
-    # exit
+    def base_point(lo, hi, near_t):
+        c = np.nonzero((t >= lo) & (t <= hi))[0]
+        if not c.size:              # the signal read ends before that range: the nearest stretch there is
+            c = np.nonzero((t < near_t - 0.01) if hi < near_t else (t > near_t + 0.01))[0]
+            c = c[-int(0.3 * fs):] if hi < near_t else c[:int(0.3 * fs)]
+        if not c.size:
+            return None, None
+        med = float(np.median(eb[c]))
+        score = np.abs(eb[c] - med) + 1e-9 * np.abs(t[c] - near_t)
+        return int(c[np.argmin(score)]), med
+
+    g0, g1 = BASE_GAP_S
+    i1, med_in = base_point(t[i2] - g1, t[i2] - g0, t[i2])
+    if i1 is None:
+        raise FixError("no electrical signal before the entry spike")
+    sd_in = _spread(t, e, t[i2] - g1, t[i2] - g0, sig)
+
+    # E3: the most prominent peak, up or down, from E3_BEFORE_S before O3 to E3_AFTER_S after it, preferring
+    # peaks near O3 (and after E2)
     x0 = max(x0, t[i2] + 0.005)
     x1 = max(x1, x0 + 0.002)
-    base_out = _med(t, e, x1, x1 + BASE_S)
     m = (t >= x0) & (t <= x1)
-    if m.sum() < 2:
+    if m.sum() < 3:
         raise FixError("no electrical signal around the optical exit")
     idx = np.nonzero(m)[0]
-    dev = np.abs(e[idx] - base_out) - 1e-9 * np.abs(t[idx] - exit_at)
-    i3 = int(idx[np.argmax(dev)])
-    sgn = np.sign(e[i3] - base_out) or 1.0
-    j = i3
-    while j < len(t) - 1 and t[j] < x1 + BASE_S and sgn * (e[j] - base_out) > sig:
-        j += 1
-    spike_to = t[j]
-    med_out = _med(t, e, spike_to + 0.005, spike_to + BASE_S, base_out)
-    sd_out = _spread(t, e, spike_to + 0.005, spike_to + BASE_S, sig)
-    cand = np.nonzero((t > max(spike_to, t[i3] + gap)) & (t <= spike_to + BASE_S))[0]
-    near = cand[np.abs(e[cand] - med_out) <= 0.25 * sig] if cand.size else cand
-    if near.size:
-        i4 = int(near[0])
-    elif cand.size:
-        i4 = int(cand[np.argmin(np.abs(e[cand] - med_out))])
-    else:
-        i4 = min(len(t) - 1, i3 + 1)
+    best = None
+    for sg in (1.0, -1.0):
+        pk, pr = find_peaks(sg * e2[idx], prominence=0)
+        if not pk.size:
+            continue
+        w = pr["prominences"] / (1.0 + np.abs(t[idx[pk]] - exit_at) / E3_NEAR_S)
+        q = int(np.argmax(w))
+        if best is None or w[q] > best[0]:
+            best = (w[q], int(idx[pk[q]]))
+    i3 = best[1] if best else int(idx[np.argmax(np.abs(e2[idx] - np.median(e2[idx])))])
+    i4, med_out = base_point(t[i3] + g0, t[i3] + g1, t[i3])
+    if i4 is None:
+        raise FixError("no electrical signal after the exit spike")
+    sd_out = _spread(t, e, t[i3] + g0, t[i3] + g1, sig)
 
     out = {"entry_base_t": float(t[i1]), "entry_peak_t": float(t[i2]),
            "exit_peak_t": float(t[i3]), "exit_base_t": float(t[i4])}
@@ -416,7 +425,9 @@ def region(cur, duration):
 
 def params():
     """Fix's settings (export-snippets records them with its guesses)."""
-    return {k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float))}
+    return {k: (list(v) if isinstance(v, tuple) else v) for k, v in globals().items()
+            if k.isupper() and (isinstance(v, (int, float)) or
+                                (isinstance(v, tuple) and all(isinstance(x, (int, float)) for x in v)))}
 
 
 def fix(e, part, times=None):

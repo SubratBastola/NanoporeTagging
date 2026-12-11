@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.37.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.38.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.37.tar.gz
-cd nanotag-0.1.37
+tar xzf nanotag-0.1.38.tar.gz
+cd nanotag-0.1.38
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -338,7 +338,7 @@ in a QC edit. Events Fix can't place keep their points (Fix traps) or stay blank
 the reason in their notes. A Fix set can be checked in QC, compared and clustered like any other set.
 "Guess traps" sets use the NN formulas; "Fix traps" sets use the formulas of the set they start from.
 
-**How Fix compares with the NNs (0.1.36).** Measured on the 685 events of
+**How Fix compares with the NNs (0.1.38).** Measured on the 685 events of
 `2026_10_21 B3S6-D1 10fM Taysha BDS 027` that jake changed in QC (set 46), on the points he placed
 himself (the ones he moved; on the others he kept NN1's, which flatters NN1). The rules were tuned on half
 of the events; these numbers are from the other half. NN2 (set 44, the same windows) is a fair
@@ -348,11 +348,13 @@ comparison: jake saw neither its points nor Fix's. Share within 25 / 50 / 100 / 
 |---|---|---|---|---|---|---|---|
 | NN2 (best_opt_strict2) | 38/55/69/88 | 3/6/16/48 | 44/66/72/89 | 1/3/6/41 | 23/30/43/69 | 10/25/37/75 | 2/5/11/56 |
 | Fix 0.1.34 | 39/58/69/88 | 55/63/71/80 | 36/54/65/87 | 4/8/14/57 | 21/26/43/73 | 12/26/48/74 | 4/8/13/67 |
-| **Fix 0.1.36** | **47/58/72/90** | **56/64/71/81** | **52/69/78/92** | 3/5/10/51 | **37/41/48/75** | **16/35/52/82** | 6/9/11/67 |
+| Fix 0.1.36 | 47/58/72/90 | 56/64/71/81 | 52/69/78/92 | 3/5/10/51 | 37/41/48/75 | 16/35/52/82 | 6/9/11/67 |
+| **Fix 0.1.38** | **47/58/72/90** | **56/64/71/81** | **52/69/78/92** | **12/23/33/71** | **37/41/48/75** | **29/38/56/78** | **12/17/47/78** |
 
-NN1 can't be scored fairly here: these are exactly the points jake moved away from it. Fix's E1 and E4
-(the base points) are weak for every method; jake's E1 is often far before O1, and the rule for it
-isn't settled. Use **Guess traps without NN** on a window set and correct the guesses in QC: what you
+NN1 can't be scored fairly here: these are exactly the points jake moved away from it. 0.1.38 changed
+only the electrical points, after the lab's own review: E2 and E3 sit on the entry and exit spikes, E1
+and E4 mark the electrical background 100–400 ms away from them (jake put E4 closer, so E4 agrees with
+him less often than it might). Use **Guess traps without NN** on a window set and correct the guesses in QC: what you
 move lands in its QC_corrected_ set and `nanotag-admin export-snippets <id> --modified-only` is the
 feedback to tune the rules further.
 
@@ -440,10 +442,12 @@ events.
     - *Fix O2* puts O2 at that highest point between O1 and O3 as they are now, and moves nothing else.
     - *Electrical.* **E2** is the most prominent upward peak from 50 ms before O1 to 200 ms after it:
       the entry spike (0.1.36; up to 0.1.35 the largest excursion either way from O1 to 150 ms after it).
-      **E3** is the same in the 40 ms before O3, measured from the median level of the 300 ms after O3. **E1**
-      and **E4** go next to their spike, where the signal is at that median (of 300 ms before E2 / after
-      E3), so entry spike = E2 − E1 and exit spike = E3 − E4 measure the spike from the median level.
-      The message gives each spike in units of how much that median level wiggles: a range with no spike
+      **E3** is the exit spike: the most prominent peak, up or down, from 100 ms before O3 to 250 ms after
+      it, peaks near O3 preferred (0.1.38). **E1** and **E4** mark the electrical background: from 100 to
+      400 ms before E2 / after E3 (outside the window if need be), the point of a 10 ms running mean
+      closest to its median there (0.1.38), so entry spike = E2 − E1 and exit spike = E3 − E4 measure each
+      spike from the background (up to 0.1.37 E3 was the largest excursion in the 40 ms before O3, and
+      E1 / E4 sat right next to their spike). The message gives each spike in units of how much that median level wiggles: a range with no spike
       gives around 2–4, below 5 it is called weak.
     - Fix electrical uses O1 and O3 as they are now, so fix the optical points first; Fix all does both
       in that order.
@@ -552,7 +556,8 @@ Outputs:
     end bins (a marked event beyond them says so). They work in Explore other K and in Download HTML too.
   - **Feature histograms** (after Cluster median properties, at the end of the Report tab at the report's
     K and of Explore other K at the K chosen there): a row for all events, then one per cluster, each
-    with a histogram per feature, the same bins and axis, the cluster over all events in grey. Its
+    with a histogram per feature (340 × 170 px, 0.1.38), the same bins and axis, the cluster over all
+    events in grey. Its
     **Show** box (ticked by default, remembered by the browser) hides the section; unticked, it is also
     left out of Save as PDF and of Download HTML. In the PDF a row is never split across pages.
   - **View in Tagger** opens the **cluster view** in a new tab: the Tagger with all files of the event's

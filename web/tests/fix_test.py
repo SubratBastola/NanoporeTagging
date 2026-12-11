@@ -168,6 +168,9 @@ def accuracy(n, seed, show=False):
         for k, s in (("entry_peak_t", "entry"), ("exit_peak_t", "exit")):
             if spikes[s]:
                 err_given[k].append(g2[k] - truth[k] - d)
+        lo_, hi_ = fixer.BASE_GAP_S          # 0.1.38: E1 / E4 100-400 ms from their spike
+        assert lo_ - 1e-3 <= g["entry_peak_t"] - g["entry_base_t"] <= hi_ + 1e-3, g
+        assert lo_ - 1e-3 <= g["exit_base_t"] - g["exit_peak_t"] <= hi_ + 1e-3, g
         ts = [g[f] for f in fixer.OPT_F]
         te = [g[f] for f in fixer.ELEC_F]
         if not (ts[0] < ts[1] <= ts[2] and te[0] < te[1] < te[2] < te[3]):
