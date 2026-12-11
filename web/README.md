@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.35.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.36.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.35.tar.gz
-cd nanotag-0.1.35
+tar xzf nanotag-0.1.36.tar.gz
+cd nanotag-0.1.36
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -338,28 +338,23 @@ in a QC edit. Events Fix can't place keep their points (Fix traps) or stay blank
 the reason in their notes. A Fix set can be checked in QC, compared and clustered like any other set.
 "Guess traps" sets use the NN formulas; "Fix traps" sets use the formulas of the set they start from.
 
-**How Fix compares with the NN (0.1.33).** Measured on the 685 events of
-`2026_10_21 B3S6-D1 10fM Taysha BDS 027` that jake changed in QC (`QC_corrected_NN best_opt_strict on
-Manual tags`, set 46), as the share of each point within 25 ms of where jake left it:
+**How Fix compares with the NNs (0.1.36).** Measured on the 685 events of
+`2026_10_21 B3S6-D1 10fM Taysha BDS 027` that jake changed in QC (set 46), on the points he placed
+himself (the ones he moved; on the others he kept NN1's, which flatters NN1). The rules were tuned on half
+of the events; these numbers are from the other half. NN2 (set 44, the same windows) is a fair
+comparison: jake saw neither its points nor Fix's. Share within 25 / 50 / 100 / 300 ms of jake:
 
-| | O1 | O2 | O3 | E1 | E2 | E3 | E4 | all |
-|---|---|---|---|---|---|---|---|---|
-| NN (NN1, best_opt_strict) | 71 % | 7 % | 70 % | 73 % | 69 % | 71 % | 71 % | 62 % |
-| Fix all, from the windows (Guess traps without NN) | 24 % | 57 % | 27 % | 8 % | 16 % | 20 % | 14 % | 24 % |
-| NN, then Fix traps: O2 only | 71 % | 44 % | 70 % | 73 % | 69 % | 71 % | 71 % | 67 % |
-| NN, then Fix traps: O2 and E1–E4 | 71 % | 44 % | 70 % | 16 % | 17 % | 57 % | 34 % | 44 % |
+| | O1 | O2 | O3 | E1 | E2 | E3 | E4 |
+|---|---|---|---|---|---|---|---|
+| NN2 (best_opt_strict2) | 38/55/69/88 | 3/6/16/48 | 44/66/72/89 | 1/3/6/41 | 23/30/43/69 | 10/25/37/75 | 2/5/11/56 |
+| Fix 0.1.34 | 39/58/69/88 | 55/63/71/80 | 36/54/65/87 | 4/8/14/57 | 21/26/43/73 | 12/26/48/74 | 4/8/13/67 |
+| **Fix 0.1.36** | **47/58/72/90** | **56/64/71/81** | **52/69/78/92** | 3/5/10/51 | **37/41/48/75** | **16/35/52/82** | 6/9/11/67 |
 
-The NN's numbers are flattered: jake started from the NN's points and kept those he agreed with, so
-every point he didn't move counts as a hit for the NN. A fair test needs events placed by hand from
-scratch, starting from a set with windows only (not from the NN's or Fix's points), then ⚖ Compare
-against the NN and Fix sets. What the table does show: jake moved O2 in 98 % of
-the events, to the highest point of the optical signal, and **Fix traps: O2 only** on an NN set gets
-that right far more often than the NN does. Fix's O1/O3 and E1/E4 are not yet a substitute for the NN.
-
-Since 0.1.34 Fix keeps O1 and O3 near the window's edges (Step 3b). On those 685 events the NN put O1 more
-than 300 ms from the window's start in 19 % of them and O3 more than 300 ms from its end in 15 %; jake
-did so in 7 % and 3 %. **Fix traps: O1–O3 from the window** on an NN set re-guesses them for every
-event, so it also moves the NN's good ones.
+NN1 can't be scored fairly here: these are exactly the points jake moved away from it. Fix's E1 and E4
+(the base points) are weak for every method; jake's E1 is often far before O1, and the rule for it
+isn't settled. Use **Guess traps without NN** on a window set and correct the guesses in QC: what you
+move lands in its QC_corrected_ set and `nanotag-admin export-snippets <id> --modified-only` is the
+feedback to tune the rules further.
 
 ### Step 3b: Quality control
 
@@ -433,18 +428,18 @@ events.
     them, nothing is saved until then. The message under the plot says which points moved and how big
     the spikes are. The guesses are made on the signal the editor shows, by fixed rules (`nanotag/fixer.py`;
     no neural network):
-    - *Optical.* Near the window's edges, never in the middle of the trap: the rise is looked for from
-      300 ms before the window's start to 300 ms after it (or 30 % of the window, if that is less), the
-      fall the same way around the window's end (0.1.34; a window is someone's guess, but a close one:
-      jake's O1 is within 300 ms of the window start in 93 % of his events and his O3 within 300 ms of
-      the end in 97 %). There, the largest rise followed by a fall: three flat levels (before, trap,
-      after) fitted to the smoothed signal, the trap above both (if none fits, the steepest rise and
-      fall in those ranges). **O1** is where the rise leaves the
+    - *Optical* (0.1.36). The trap is looked for inside the window, give or take 50 ms. Its edges are
+      the outermost points where the signal (200 Hz, 25 ms running median) is 30 % of the way from the
+      level before / after (20th percentile of the first / last twelfth) to the top (90th percentile):
+      the first such point from the start, the last from the end, so a dip or a partial drop inside the
+      trap is never taken for its end. **O1** is the foot of the rise: in the 30 ms before that point, the
+      last one within noise (or 5 % of the step) of the lowest. **O3** is the bottom of the fall, however
+      slowly it falls: the same in the 30 ms after the fall's point, the first one. **O1** is where the rise leaves the
       level before, **O3** where the fall has settled at the level after, and **O2** the highest point
       of the optical signal (5 ms running mean) between them. R1–R3 follow, as always.
     - *Fix O2* puts O2 at that highest point between O1 and O3 as they are now, and moves nothing else.
-    - *Electrical.* **E2** is the point from O1 to 150 ms after it farthest from the median level of the
-      300 ms before O1, up or down: the entry spike, or the largest excursion there when there is none.
+    - *Electrical.* **E2** is the most prominent upward peak from 50 ms before O1 to 200 ms after it:
+      the entry spike (0.1.36; up to 0.1.35 the largest excursion either way from O1 to 150 ms after it).
       **E3** is the same in the 40 ms before O3, measured from the median level of the 300 ms after O3. **E1**
       and **E4** go next to their spike, where the signal is at that median (of 300 ms before E2 / after
       E3), so entry spike = E2 − E1 and exit spike = E3 − E4 measure the spike from the median level.

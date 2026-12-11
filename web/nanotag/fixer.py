@@ -1,4 +1,4 @@
-"""Fix: rule-based guesses of an event's landmarks (0.1.31; O2 and E2/E3 rules changed in 0.1.33).
+"""Fix: rule-based guesses of an event's landmarks (0.1.31; O2, E2, E3 0.1.33; O1, O3, E2 0.1.36).
 
 The QC editor's Fix buttons call fix(): the points move as if dragged (nothing is saved; Save keeps them,
 Revert undoes them). The Fix job (jobs.job_fix) does the same for every event of a set and saves the result
@@ -16,31 +16,30 @@ of the rise); his E3 is the largest electrical excursion just before O3, and his
 rules (O2 at the start of the plateau, E3 around the start of the fall) agreed with him on 12 % of O2s and
 E3s within 25 ms; the new ones on 44-59 % (O2) and 61 % (E3) given his O1 and O3.
 
-Optical (O1, O2, O3; R1-R3 share their times). A trap raises the optical signal: rise, plateau, fall.
-  1. The window is someone's guess, but a close one, so nothing is put in the middle of the trap: the
-     rise is looked for from EDGE_S (300 ms) before the window's start to EDGE_S or EDGE_FRAC (30 %) of the
-     window after it, whichever is less, and the fall the same way around the window's end; O1 and O3 are
-     kept in those ranges (0.1.34; jake's O1 is within 300 ms of the window start in 93 % of his events,
-     his O3 within 300 ms of the end in 97 %). Up to 0.1.33 the largest rise and fall anywhere in the window plus a margin
-     were taken, which could put O3 halfway into a trap at a dip of its plateau.
-  2. Smooth (1 kHz, 15 ms running median) and fit three flat levels, before / trap / after, the trap level
-     above both; its two change points are the middle of the rise and of the fall. This finds the largest
-     rise followed by a fall, wherever in the search range the NN looked.
-  3. Levels: before = median of 0.15-0.5 s before the rise, after = median of 0.25-0.6 s after the fall,
-     early plateau = median of 20-40 % of the trap, late plateau = median of 60-90 %.
-     Tolerance = max(2.5 x noise, 10 % of the step), noise = MAD of the smoothed signal around a 51 ms
-     running median.
-     O1 = walking back from the rise, the first point back at the level before.
-     O2 = the highest point of the optical signal (5 ms running mean) between O1 and O3 (0.1.33; up to
-          0.1.32 it was the first point after O1 at the early plateau level).
-     fall start = walking back from the fall, the last point still at the late plateau level.
-     O3 = the first point after the fall back at the level after (5 % too) that stays within twice that
-     for 30 ms: settled.
+Optical (O1, O2, O3; R1-R3 share their times), 0.1.36. A trap raises the optical signal: rise, plateau,
+fall. Tuned on the O1s and O3s jake placed himself (the ones he moved in QC), half of them held out.
+  1. The window is someone's guess: the trap is looked for inside it, give or take WINDOW_SLACK_S (50 ms).
+  2. The optical signal at OPT_RATE (200 Hz, block means), with a running median of EDGE_MEDIAN_S (25 ms).
+     Levels: top = the TOP_PCT (90th) percentile inside the searched range; before / after = the 20th
+     percentile of its first / last END_FRAC (1/12).
+  3. The trap's edges are the outermost crossings of EDGE_LEVEL (30 %) of the way from the level before
+     (after) to the top: the first point that gets there from the start, the last one from the end. So a
+     dip or a partial drop in the middle of the trap is never taken for its end.
+  4. O1 = the foot of the rise, often a small dip just before it: in the LOW_S (30 ms) before the rise's
+     crossing, the last point within LOW_NOISE (3) noise units or LOW_FRAC (5 %) of the step of the lowest
+     one (the lowest itself would be a random noise dip on a clean step). O3 = the bottom of the fall,
+     however slowly it falls: the same in the LOW_S after the fall's crossing, the first such point.
+     O2 = the highest point of the optical signal (5 ms running mean) between O1 and O3 (0.1.33).
+  Held out (the half of the events not used for tuning, the O1s / O3s jake placed himself): within
+  25 / 50 / 100 / 300 ms, O1 47 / 58 / 72 / 90 %, O3 52 / 69 / 78 / 92 % (NN2 38 / 55 / 69 / 88 and
+  44 / 66 / 72 / 89; Fix 0.1.34 39 / 58 / 69 / 88 and 36 / 54 / 65 / 87). Up to 0.1.35: a fit of three flat
+  levels and walks back to them.
 
-Electrical (E1-E4), from O1 (entry) and O3 (exit) (0.1.33; up to 0.1.32: +-100 ms around O1 and around
-the start of the optical fall):
-  E2 = the point from O1 to 150 ms after it farthest from the median electrical level of the 300 ms
-       before O1 (either sign): the entry spike, or, if there is none, the largest excursion there.
+Electrical (E1-E4), from O1 (entry) and O3 (exit):
+  E2 = the most prominent upward peak (E2_SMOOTH_S running mean) from E2_BEFORE_S (50 ms) before O1 to
+       E2_AFTER_S (200 ms) after it: the entry spike (0.1.36; jake's E2 is above his E1 in 64 % of his
+       events, and upward peaks matched him best: 46 % of the E2s he placed himself within 25 ms, held out,
+       against 22 % for the largest excursion of either sign from O1 to 150 ms after it, 0.1.33-0.1.35).
   E1 = the median level before the spike (median of the 300 ms before the spike starts), placed at the
        last point before the spike where the signal is at that median.
   E3 = the point in the 40 ms before O3 farthest from the median level of the 300 ms after O3;
@@ -55,14 +54,25 @@ they use the optical guesses.
 import math
 
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.ndimage import median_filter, uniform_filter1d
+from scipy.signal import find_peaks
 
 FS1 = 1000.0                 # working rate for the optical channel and for medians
 OPT_SMOOTH_S = 0.015         # running median on the optical channel
 NOISE_WIN_S = 0.051          # noise = MAD around a running median this long
 MARGIN_MIN_S, MARGIN_FRAC = 0.3, 0.25    # (region(): how much signal export-snippets and fix() read)
-EDGE_S = 0.300               # O1 within this of the window start, O3 within this of its end (0.1.34)
-EDGE_FRAC = 0.30             # ... and no further into the window than this share of its length
+WINDOW_SLACK_S = 0.05        # 0.1.36 optical: the trap is inside the window, give or take this
+OPT_RATE = 200.0             # ... found at this rate (block means)
+EDGE_MEDIAN_S = 0.025        # ... after a running median this long
+TOP_PCT = 90                 # top level: this percentile inside the searched range
+END_FRAC = 1.0 / 12          # level before / after: 20th percentile of this share at each end
+EDGE_LEVEL = 0.30            # the edges: outermost crossings of this share of the way up
+LOW_S = 0.030                # O1 / O3: the lowest point this long before / after the crossing
+LOW_SMOOTH_S = 0.0           # ... of a running mean this long (none)
+LOW_NOISE = 3.0              # ... or the nearest point within this many noise units of it
+LOW_FRAC = 0.05              # ... or within this share of the trap's step, whichever is more
+EDGE_S = 0.300               # (0.1.34-0.1.35) O1/O3 within this of the window's edges
+EDGE_FRAC = 0.30             # (0.1.34-0.1.35)
 LEVEL_NEAR_S, LEVEL_FAR_S = 0.15, 0.5     # level before the trap: median of this range before the rise
 POST_NEAR_S, POST_FAR_S = 0.25, 0.6       # level after: this range after the fall (falls settle slowly)
 STAY_S = 0.03                             # O3: settled for this long
@@ -70,8 +80,12 @@ TOL_SIGMA, TOL_FRAC = 2.5, 0.10     # O1 and the start of the fall
 TOL_FRAC_IN = 0.05                     # O2 and O3: at the plateau / settled after the fall
 MIN_SEG_S = 0.02
 SPIKE_S = 0.100              # (up to 0.1.32) spike search +- around the optical edge
-E2_AFTER_S = 0.150           # E2: from O1 to this long after it
-E3_BEFORE_S = 0.040          # E3: this long before O3, up to O3
+E2_BEFORE_S = 0.050          # E2: the most prominent upward peak from this long before O1 ...
+E2_AFTER_S = 0.200           # ... to this long after it (0.1.36; 0.0 and 0.150 before)
+E2_SMOOTH_S = 0.0025         # ... of a running mean this long
+E2_SIGN = 1                  # ... upward (-1: downward)
+E3_BEFORE_S = 0.040          # E3: from this long before O3 ...
+E3_AFTER_S = 0.0             # ... to this long after it
 PEAK_SMOOTH_S = 0.005        # O2: running mean before taking the highest point
 BASE_S = 0.300               # median level before / after a spike
 ELEC_SMOOTH_S = 0.002        # light running mean on the electrical channel
@@ -192,58 +206,39 @@ def _smooth_opt(t, opt, fs):
 
 
 def optical(t, opt, fs, a, b):
-    """{'event_start','event_plateau','event_end','fall_start'} and notes, searching [a, b] plus a margin."""
-    t1, s = _smooth_opt(t, opt, fs)
-    sig = _sigma(s, FS1)
-    lo, hi = a - EDGE_S, b + EDGE_S
-    inside = min(EDGE_S, EDGE_FRAC * max(b - a, 0.0))
-    sel = (t1 >= lo) & (t1 <= hi)
-    if sel.sum() < 20:
-        raise FixError("too little signal around the window")
-    ts, ss = t1[sel], s[sel]
-    k = max(1, int(math.ceil(len(ss) / 3000)))       # the box fit on at most ~3000 points
-    tz, z = _block(ts, ss, k)
-    try:
-        i, j = _box(tz, z, lo, a + inside, b - inside, hi)
-    except FixError:            # no trap level above both sides there: the steepest rise and fall instead
-        i, j = _steepest(tz, z, lo, a + inside, b - inside, hi)
-    dtz = tz[1] - tz[0] if len(tz) > 1 else 1.0 / FS1
-    tr, tf = tz[i] - dtz / 2, tz[j] - dtz / 2          # middle of the rise / of the fall
-    D = max(tf - tr, 2 * MIN_SEG_S)
-    pre = _med(t1, s, tr - LEVEL_FAR_S, tr - LEVEL_NEAR_S, _med(t1, s, tr - LEVEL_FAR_S, tr - 0.01))
-    post = _med(t1, s, tf + POST_NEAR_S, tf + POST_FAR_S, _med(t1, s, tf + 0.01, tf + POST_FAR_S))
-    p_early = _med(t1, s, tr + 0.2 * D, tr + 0.4 * D)
-    p_late = _med(t1, s, tr + 0.6 * D, tr + 0.9 * D)
-    tol_r = max(TOL_SIGMA * sig, TOL_FRAC * abs(p_early - pre))
-    tol_f = max(TOL_SIGMA * sig, TOL_FRAC * abs(p_late - post))
-    tol_2 = max(TOL_SIGMA * sig, TOL_FRAC_IN * abs(p_early - pre))
-    tol_3 = max(TOL_SIGMA * sig, TOL_FRAC_IN * abs(p_late - post))
-
-    def last_before(t_hi, cond, t_lo):
-        idx = np.nonzero((t1 <= t_hi) & (t1 >= t_lo) & cond)[0]
-        return float(t1[idx[-1]]) if idx.size else None
-
-    def first_after(t_lo, cond, t_hi):
-        idx = np.nonzero((t1 >= t_lo) & (t1 <= t_hi) & cond)[0]
-        return float(t1[idx[0]]) if idx.size else None
-
-    o1 = last_before(tr, s <= pre + tol_r, tr - LEVEL_FAR_S) or max(float(t1[0]), tr - 0.05)
-    o2 = first_after(o1, s >= p_early - tol_2, tf) or tr
-    fs_ = last_before(tf, s >= p_late - tol_f, o2) or tf
-    # O3: back at the level after, and staying there (within twice the tolerance) for STAY_S
-    near = s <= post + tol_3
-    keep = s <= post + 2 * tol_3
-    w = max(1, int(round(STAY_S * FS1)))
-    stay = np.array([keep[i:i + w].all() for i in range(len(keep))]) if len(keep) else keep
-    o3 = first_after(tf, near & stay, tf + POST_FAR_S) or first_after(tf, near, tf + POST_FAR_S) or (tf + 0.05)
-    o1 = min(max(o1, a - EDGE_S), a + inside)             # near the window's edges, not mid-trap
-    o3 = min(max(o3, b - inside), b + EDGE_S)
-    o2 = min(max(o2, o1 + 1e-3), fs_)
+    """{'event_start','event_plateau','event_end','fall_start'} and notes, from the window [a, b] (0.1.36)."""
+    t = np.asarray(t, dtype=float)
+    y = _finite(np.asarray(opt, dtype=float))
+    tz, z0 = _block(t, y, max(1, int(round(fs / OPT_RATE))))
+    rate = 1.0 / (tz[1] - tz[0]) if len(tz) > 1 else OPT_RATE
+    n_med = max(1, int(round(EDGE_MEDIAN_S * rate))) | 1
+    z = median_filter(z0, size=n_med, mode="nearest") if n_med > 1 else z0
+    n_low = max(1, int(round(LOW_SMOOTH_S * rate)))
+    zl = uniform_filter1d(z0, n_low) if n_low > 1 else z0
+    sel = np.nonzero((tz >= a - WINDOW_SLACK_S) & (tz <= b + WINDOW_SLACK_S))[0]
+    if sel.size < 10:
+        raise FixError("too little signal in the window")
+    zz = z[sel]
+    top = float(np.percentile(zz, TOP_PCT))
+    e = max(3, int(len(zz) * END_FRAC))
+    pre, post = float(np.percentile(zz[:e], 20)), float(np.percentile(zz[-e:], 20))
+    up = np.nonzero(zz >= pre + EDGE_LEVEL * (top - pre))[0]
+    dn = np.nonzero(zz >= post + EDGE_LEVEL * (top - post))[0]
+    if not up.size or not dn.size or sel[dn[-1]] <= sel[up[0]] or top <= max(pre, post):
+        raise FixError("no optical trap here (no rise followed by a fall in the window)")
+    tr, tf = float(tz[sel[up[0]]]), float(tz[sel[dn[-1]]])
+    # the low point nearest the edge: of the points within LOW_NOISE x noise of the lowest, the last one
+    # before the rise / the first one after the fall (on a clean step the lowest point is just noise)
+    tol = max(LOW_NOISE * _sigma(z0, rate) if len(z0) > 3 else 0.0, LOW_FRAC * (top - min(pre, post)))
+    m = np.nonzero((tz >= tr - LOW_S) & (tz <= tr))[0]
+    o1 = float(tz[m[zl[m] <= zl[m].min() + tol][-1]]) if m.size else tr
+    m = np.nonzero((tz >= tf) & (tz <= tf + LOW_S))[0]
+    o3 = float(tz[m[zl[m] <= zl[m].min() + tol][0]]) if m.size else tf
     if o3 <= o1:
         o3 = max(o1 + 2e-3, tf)
-    notes = {"opt_step": p_early - pre, "opt_noise": sig}
+    notes = {"opt_step": top - pre, "opt_noise": _sigma(z0, rate) if len(z0) > 3 else 0.0}
     return {"event_start": o1, "event_plateau": plateau(t, opt, fs, o1, o3), "event_end": o3,
-            "fall_start": max(fs_, o2)}, notes
+            "fall_start": tf}, notes
 
 
 def plateau(t, opt, fs, o1, o3):
@@ -295,8 +290,8 @@ def electrical(t, elec, fs, entry_at, exit_at):
 
     # entry from O1 to E2_AFTER_S after it, exit in the E3_BEFORE_S before O3; the entry range ends at the
     # middle of the trap at the latest, so the two don't overlap
-    s0, s1 = entry_at, entry_at + E2_AFTER_S
-    x0, x1 = exit_at - E3_BEFORE_S, exit_at
+    s0, s1 = entry_at - E2_BEFORE_S, entry_at + E2_AFTER_S
+    x0, x1 = exit_at - E3_BEFORE_S, exit_at + E3_AFTER_S
     mid = (entry_at + exit_at) / 2
     if s1 > mid:
         s1 = max(mid, s0 + 2 * gap)
@@ -305,9 +300,12 @@ def electrical(t, elec, fs, entry_at, exit_at):
     if m.sum() < 2:
         raise FixError("no electrical signal around the optical entry")
     idx = np.nonzero(m)[0]
-    dev = np.abs(e[idx] - base_in) - 1e-9 * np.abs(t[idx] - entry_at)
-    i2 = int(idx[np.argmax(dev)])
-    sgn = np.sign(e[i2] - base_in) or 1.0
+    w2 = max(1, int(round(E2_SMOOTH_S * fs)))
+    e2 = uniform_filter1d(y, w2) if w2 > 1 else y
+    seg = E2_SIGN * e2[idx]
+    pk, pr = find_peaks(seg, prominence=0)
+    i2 = int(idx[pk[np.argmax(pr["prominences"])]]) if pk.size else int(idx[np.argmax(seg)])
+    sgn = float(E2_SIGN)
     j = i2
     while j > 0 and t[j] > s0 - BASE_S and sgn * (e[j] - base_in) > sig:
         j -= 1
@@ -326,7 +324,7 @@ def electrical(t, elec, fs, entry_at, exit_at):
     # exit
     x0 = max(x0, t[i2] + 0.005)
     x1 = max(x1, x0 + 0.002)
-    base_out = _med(t, e, exit_at, exit_at + BASE_S)
+    base_out = _med(t, e, x1, x1 + BASE_S)
     m = (t >= x0) & (t <= x1)
     if m.sum() < 2:
         raise FixError("no electrical signal around the optical exit")
