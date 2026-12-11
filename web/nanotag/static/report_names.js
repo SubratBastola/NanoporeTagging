@@ -104,6 +104,15 @@
     '.nt-hs-title{font-weight:600;font-size:13px;margin:0 0 4px}.nt-hs-title .nt-med-n{font-weight:400;color:#6b7280}' +
     '.nt-hs-plots{display:flex;flex-wrap:wrap;gap:6px}.nt-hs-plots canvas{display:block;border:1px solid #f1f5f9;border-radius:6px}' +
     '@media print{.nt-hs-off,.nt-hs-toggle{display:none !important}}' +
+    // 0.1.39: print the colors as shown (cluster dots, the K Breakdown's recommended / lowest-BIC columns,
+    // histogram bars) even with the print dialog's "Background graphics" unticked; the long sections may
+    // split between their rows / cards (the report's own print style keeps every .card on one page, which
+    // left blank pages before a section taller than a page)
+    '@media print{body,body *{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;color-adjust:exact !important}' +
+    '.nt-hs-body.card,.nt-med-body.card{break-inside:auto !important;page-break-inside:auto !important}' +
+    '.nt-hs>h2,.nt-med>h2{break-after:avoid;page-break-after:avoid}' +
+    '.nt-hs-plots{display:block !important}.nt-hs-plots canvas{display:inline-block !important;width:48.5% !important;' +
+    'height:auto !important;margin:0 1% 4px 0;vertical-align:top}}' +
     '.nt-exp-head{font-size:24px;font-weight:700;color:#0f172a;margin:2px 0 4px;line-height:1.25}' +
     '.nt-exp-head .l{font-size:13px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.04em;display:block}' +
     '.nt-exp-head .o{font-size:13px;font-weight:400;color:#475569}' +

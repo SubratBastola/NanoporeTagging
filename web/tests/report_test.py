@@ -558,6 +558,30 @@ def check_browser(srv, run, ck, chromium):
         assert "hists=0" not in (pg.locator("#nt-export-btn").get_attribute("href") or "")
         print(f"  [browser] Feature histograms section: all events and {run['final_k']} clusters x {nf} features; Show off hides it "
               f"and leaves it out of Download HTML")
+        # 0.1.39: Save as PDF keeps the colors with "Background graphics" off, and a long section's heading
+        # is on the same page as its first rows (no blank pages before it)
+        pg.emulate_media(media="print")
+        adj = pg.evaluate("getComputedStyle(document.querySelector('.kbreak-table .nt-dot') || document.querySelector('.nt-dot')).printColorAdjust")
+        brk = pg.evaluate("getComputedStyle(document.querySelector('#tab-report .nt-hs-body')).breakInside")
+        assert adj == "exact" and brk == "auto", (adj, brk)
+        import shutil as _sh, subprocess as _sp
+        if _sh.which("pdftotext") and _sh.which("pdfinfo"):
+            pdf = srv.data / "report_print.pdf"
+            pg.pdf(path=str(pdf), format="A4", print_background=False)     # with print media (emulated above)
+            npg = int(re.search(r"Pages:\s+(\d+)", _sp.run(["pdfinfo", str(pdf)], capture_output=True, text=True).stdout).group(1))
+            texts = [_sp.run(["pdftotext", "-f", str(i), "-l", str(i), str(pdf), "-"], capture_output=True, text=True).stdout
+                     for i in range(1, npg + 1)]
+            empty = [i + 1 for i, t in enumerate(texts) if len(t.strip()) < 5]
+            assert not empty, f"blank pages in the PDF: {empty}"
+            hp = [i for i, t in enumerate(texts) if "Feature histograms" in t]
+            assert hp and "One histogram per feature" in texts[hp[0]], "Feature histograms heading alone on its page"
+            assert "All events" in texts[hp[0]] + texts[min(hp[0] + 1, npg - 1)], "the first row right after the heading"
+            mp = [i for i, t in enumerate(texts) if "Cluster median properties" in t]
+            assert mp and "Each radar shows" in texts[mp[0]], "medians heading alone on its page"
+            assert not any("Show histograms" in t or "Live preview" in t for t in texts), "the event panel is not printed"
+            print(f"  [browser] Save as PDF ({npg} pages): colors kept without background graphics; the Feature histograms "
+                  f"and Cluster median properties headings stay with their content; no blank pages")
+        pg.emulate_media(media="screen")
         sizes = pg.evaluate("document.getElementById('explorer3d').data[0].marker.size")
         assert isinstance(sizes, list) and sizes[2] > sizes[0], sizes
         pg.locator(".nt-ev-next").first.click()

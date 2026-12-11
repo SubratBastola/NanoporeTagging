@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.38.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.39.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.38.tar.gz
-cd nanotag-0.1.38
+tar xzf nanotag-0.1.39.tar.gz
+cd nanotag-0.1.39
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -559,7 +559,12 @@ Outputs:
     with a histogram per feature (340 × 170 px, 0.1.38), the same bins and axis, the cluster over all
     events in grey. Its
     **Show** box (ticked by default, remembered by the browser) hides the section; unticked, it is also
-    left out of Save as PDF and of Download HTML. In the PDF a row is never split across pages.
+    left out of Save as PDF and of Download HTML. In the PDF the histograms are two per line and a row
+    is never split across pages.
+  - **Save as PDF keeps the colors** (cluster dots, the K Breakdown's recommended and lowest-BIC
+    columns, histogram bars) even with the print dialog's "Background graphics" unticked, and long
+    sections (Cluster median properties, Feature histograms) flow from page to page between their cards
+    and rows instead of leaving blank pages before them (0.1.39).
   - **View in Tagger** opens the **cluster view** in a new tab: the Tagger with all files of the event's
     experiment, centred on that event, every event banded in its cluster's color (gray: not clustered),
     the cluster legend, a cluster column in the events table, **Show events of** to keep one cluster
