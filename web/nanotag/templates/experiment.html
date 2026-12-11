@@ -277,13 +277,24 @@
 
 <h2 id="fix">Fix: rule-based landmarks</h2>
 <div class="card">
-  {% if sets %}
   <form method="post" action="{{ url_for('run_fix', exp_id=exp.id) }}">
+    <input type="hidden" name="mode" value="windows">
+    <div class="row">
+      <b style="min-width:200px">Guess windows</b>
+      <span class="muted small">in every recording of this experiment</span>
+      <label><input type="checkbox" name="points" value="1" checked> and each trap's points</label>
+      <input type="text" name="out_name" placeholder="Output set name (optional)">
+      <button class="act primary"><span class="ic">🔧</span>Guess windows</button>
+    </div>
+  </form>
+  {% set fix_sets = sets|selectattr('n_events')|list %}
+  {% if fix_sets %}
+  <form method="post" action="{{ url_for('run_fix', exp_id=exp.id) }}" style="margin-top:10px">
     <input type="hidden" name="mode" value="guess">
     <div class="row">
       <b style="min-width:200px">Guess traps without NN</b>
       <label>Event windows from
-        <select name="source_set_id">{% for s in sets if s.n_events %}<option value="{{ s.id }}" {% if s.id == fix_pre %}selected{% endif %}>{{ s.name }} (id {{ s.id }}, {{ s.n_events }} events)</option>{% endfor %}</select></label>
+        <select name="source_set_id">{% for s in fix_sets %}<option value="{{ s.id }}" {% if s.id == fix_pre %}selected{% endif %}>{{ s.name }} (id {{ s.id }}, {{ s.n_events }} events)</option>{% endfor %}</select></label>
       <input type="text" name="out_name" placeholder="Output set name (optional)">
       <button class="act primary"><span class="ic">🔧</span>Guess traps</button>
     </div>
@@ -293,21 +304,24 @@
     <div class="row">
       <b style="min-width:200px">Fix traps</b>
       <label>Set
-        <select name="source_set_id">{% for s in sets if s.n_events %}<option value="{{ s.id }}" {% if s.id == fix_pre %}selected{% endif %}>{{ s.name }} (id {{ s.id }}, {{ s.n_events }} events)</option>{% endfor %}</select></label>
+        <select name="source_set_id">{% for s in fix_sets %}<option value="{{ s.id }}" {% if s.id == fix_pre %}selected{% endif %}>{{ s.name }} (id {{ s.id }}, {{ s.n_events }} events)</option>{% endfor %}</select></label>
       <label>Fix
         <select name="part">{% for key, p in fix_parts.items() %}<option value="{{ key }}">{{ p[0] }}</option>{% endfor %}</select></label>
       <input type="text" name="out_name" placeholder="Output set name (optional)">
       <button class="act primary"><span class="ic">🔧</span>Fix traps</button>
     </div>
   </form>
-  <p class="muted small">Runs the QC editor's Fix rules on every event of a set and saves the result as a <b>new annotation
+  {% else %}<p class="muted small" style="margin-top:8px">Guess traps without NN and Fix traps need a set with events; this
+    experiment has none yet. Guess windows makes one.</p>{% endif %}
+  <p class="muted small"><b>Guess windows</b> finds the traps in each recording's optical signal (a sharp rise, then a sharp fall,
+    the level between them above both sides) and makes a set of their windows, with each trap's points guessed too if
+    ticked. The rest runs the QC editor's Fix rules on every event of a set and saves the result as a <b>new annotation
     set</b>; the set you start from is not changed. <b>Guess traps without NN</b> places every point from each event's window
     alone (like Fix all). <b>Fix traps</b> moves the points you choose and keeps the others, for example O2 on an NN set.
     The new set is named after what was done, the source set, the date and you, for example
     <i>Fix · fixed O2 · on NN best_opt_strict on Manual tags · 2026-12-10 23:30 · oguz</i>. It records the Fix settings and
     NanoTag version, can be checked in Quality control, compared (⚖ Compare) and clustered like any set.
     The rules are in the <a href="{{ url_for('help_page') }}">help</a>. Progress is shown under the Jobs tab.</p>
-  {% else %}<p class="muted">Import or create an annotation set with event windows first (Annotations tab).</p>{% endif %}
 </div>
 </section>
 

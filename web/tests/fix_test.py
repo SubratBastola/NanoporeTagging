@@ -451,6 +451,43 @@ print(json.dumps({{"sets": out, "orig": orig}}))
     assert f"set id {fixo2['id']}" in pg and "fix_set=" in pg, "QC page"
     print(f"  job: Guess traps without NN put {good} of {len(orig)} events right from the windows; Fix traps (O2) moved only O2; "
           f"the source set is unchanged; ids and Fix buttons on the sets, experiment and QC pages")
+    # 0.1.40: no set picked (an experiment whose sets have no events) is a message, not Bad Request
+    r = s.post(f"{srv.base}/experiments/{exp}/fix", data={"mode": "guess"}, allow_redirects=False)
+    assert r.status_code in (302, 303), r.status_code
+    # Guess windows: the traps of every recording found from the signal alone, with their points
+    R.ok(s.post(f"{srv.base}/experiments/{exp}/fix", data={"mode": "windows", "points": "1"}), "guess windows")
+    jobs_ = srv.wait_jobs(s, exp)["jobs"]
+    wj = [j for j in jobs_ if j["kind"] == "fix" and json.loads(j.get("params_json") or "{}").get("mode") == "windows"] \
+        if jobs_ and "params_json" in jobs_[0] else [j for j in jobs_ if j["kind"] == "fix"]
+    assert all(j["status"] == "done" for j in wj), wj
+    got = json.loads(srv.py(f"""
+import json
+from nanotag.db import db, rows, jload
+with db() as con:
+    x = rows(con, "SELECT id, name, source_json FROM annotation_sets WHERE source_json LIKE '%windows%' ORDER BY id DESC")[0]
+    ev = rows(con, "SELECT * FROM events WHERE set_id=? AND deleted=0", (x["id"],))
+print(json.dumps({{"name": x["name"], "src": jload(x["source_json"]), "events": ev}}))
+""").strip().splitlines()[-1])
+    assert got["src"]["mode"] == "windows" and got["name"].startswith("Fix · guessed windows and points"), got["name"]
+    truth = [(e["recording_id"], e["window_start"] + PAD, e["window_end"] - PAD) for e in orig]
+    found = matched = pts = 0
+    used = set()
+    for rid, a, b in truth:
+        best = None
+        for g in got["events"]:
+            if g["recording_id"] != rid:
+                continue
+            ga, gb = g["window_start"] + fixer.WIN_PAD_S, g["window_end"] - fixer.WIN_PAD_S
+            ov = min(b, gb) - max(a, ga); un = max(b, gb) - min(a, ga)
+            if un > 0 and ov / un >= 0.5:
+                best = g
+        if best:
+            found += 1; used.add(best["id"])
+            pts += abs(best["event_start"] - a - d) < 0.015 and abs(best["exit_peak_t"] - b - d) < 0.015
+    extra = len(got["events"]) - len(used)
+    assert found >= 0.95 * len(truth) and extra <= 0.1 * len(truth) and pts >= 0.9 * found, (found, len(truth), extra, pts)
+    print(f"  Guess windows: found {found} of {len(truth)} synthetic traps from the signal alone ({extra} other windows), "
+          f"points right on {pts}; no set picked gives a message, not Bad Request")
 
 
 if __name__ == "__main__":

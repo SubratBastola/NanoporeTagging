@@ -1134,10 +1134,23 @@ def _register_routes(app):
         """Guess traps without NN (mode=guess) or Fix traps (mode=fix, part=...) on a whole set -> a new set (0.1.33)."""
         from . import algorithms as AL
         get_exp_or_404(exp_id)
-        s = get_set_or_404(int(request.form["source_set_id"]))
+        mode = request.form.get("mode") or "fix"
+        if mode == "windows":           # 0.1.40: no set needed
+            jid = jobs.enqueue("fix", {"mode": "windows", "experiment_id": exp_id,
+                                       "points": request.form.get("points") == "1",
+                                       "out_name": request.form.get("out_name", "").strip() or None},
+                               current_user.username, exp_id)
+            flash(f"Guess windows job #{jid} queued. The windows appear as a new annotation set when it finishes "
+                  f"(Jobs tab).", "ok")
+            return back()
+        sid = request.form.get("source_set_id", "")
+        if not sid.isdigit():
+            flash("Pick a set with events first. A set of windows only (no events yet) can be made with Guess windows.",
+                  "error")
+            return back()
+        s = get_set_or_404(int(sid))
         if s["experiment_id"] != exp_id:
             abort(404)
-        mode = request.form.get("mode") or "fix"
         part = request.form.get("part") or "o2"
         if mode not in ("guess", "fix") or part not in AL.FIX_PARTS:
             flash("Unknown Fix option.", "error")

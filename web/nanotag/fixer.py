@@ -407,6 +407,78 @@ def _ok(v):
         return False
 
 
+# ------------------------------------------------------------------ Guess windows (0.1.40)
+# For recordings without event windows: the traps found in a recording's optical signal, as windows.
+# A trap is a sharp rise followed by a sharp fall with the level between them above the level on both
+# sides. "Sharp" = the change over WIN_EDGE_S of the optical signal (WIN_RATE, running median
+# WIN_MEDIAN_S) is at least WIN_EDGE_K times its typical size in the recording (1.4826 x MAD).
+WIN_RATE = 200.0             # working rate (block means)
+WIN_MEDIAN_S = 0.025         # running median before measuring changes
+WIN_EDGE_S = 0.050           # a rise / fall: the change over this long
+WIN_EDGE_K = 3.0             # ... at least this many times the typical change
+WIN_MIN_S, WIN_MAX_S = 0.15, 10.0     # trap length (rise to fall)
+WIN_LEVEL_S = 0.30           # levels before / after: median of this long next to the edges
+WIN_LEVEL_FRAC = 0.35        # the trap is above both sides by this share of the smaller edge
+WIN_MERGE_S = 0.40           # traps this close are one (a dip in a plateau)
+WIN_PAD_S = 0.060            # window = rise - pad .. end of the fall + pad
+
+
+def guess_windows(t, opt, fs):
+    """[(window_start, window_end, rise_z, fall_z)] of the traps in a stretch of optical signal (whole
+    recordings: t, opt at any rate >= WIN_RATE)."""
+    t = np.asarray(t, dtype=float)
+    y = _finite(np.asarray(opt, dtype=float))
+    tz, z0 = _block(t, y, max(1, int(round(fs / WIN_RATE))))
+    if len(tz) < 50:
+        return []
+    rate = 1.0 / (tz[1] - tz[0])
+    nm = max(1, int(round(WIN_MEDIAN_S * rate))) | 1
+    z = median_filter(z0, size=nm, mode="nearest") if nm > 1 else z0
+    L = max(1, int(round(WIN_EDGE_S * rate)))
+    d = np.zeros_like(z)
+    d[:-L] = z[L:] - z[:-L]                       # d[i]: the change from i to i + L
+    sd = 1.4826 * float(np.median(np.abs(d[:-L] - np.median(d[:-L]))))
+    if not sd > 0:
+        return []
+    thr = WIN_EDGE_K * sd
+    sup = max(1, int(round(0.1 * rate)))
+
+    def peaks(x):                                 # local maxima above thr, at least 100 ms apart
+        pk, _ = find_peaks(x, height=thr, distance=sup)
+        return pk
+    rises, falls = peaks(d), peaks(-d)
+    nlev = max(3, int(round(WIN_LEVEL_S * rate)))
+    out, last_end, fi = [], -np.inf, 0
+    for r in rises:
+        if tz[r] <= last_end:
+            continue
+        pre = float(np.median(z[max(0, r - nlev):r + 1]))
+        while fi < len(falls) and falls[fi] <= r:
+            fi += 1
+        for f in falls[fi:]:
+            dur = tz[f] - tz[r]
+            if dur < WIN_MIN_S:
+                continue
+            if dur > WIN_MAX_S:
+                break
+            post = float(np.median(z[f + L:f + L + nlev])) if f + L < len(z) else z[-1]
+            mid = float(np.median(z[r + L:f + 1])) if f + 1 > r + L else z[r + L]
+            need = WIN_LEVEL_FRAC * min(d[r], -d[f])
+            if mid - pre >= need and mid - post >= need:
+                out.append([float(tz[r]), float(tz[min(len(tz) - 1, f + L)]), float(d[r] / sd), float(-d[f] / sd)])
+                last_end = tz[f]
+                break
+    merged = []
+    for w in out:                                 # a dip inside a plateau: one trap
+        if merged and w[0] - merged[-1][1] <= WIN_MERGE_S:
+            merged[-1][1] = w[1]
+            merged[-1][3] = w[3]
+        else:
+            merged.append(w)
+    t_lo, t_hi = float(t[0]), float(t[-1])
+    return [(max(t_lo, a - WIN_PAD_S), min(t_hi, b + WIN_PAD_S), rz, fz) for a, b, rz, fz in merged]
+
+
 def region(cur, duration):
     """(a, b, t0, t1): the window Fix searches (the event's window, or the span of its points) and the stretch
     of signal it reads for that (export-snippets saves the same stretch)."""

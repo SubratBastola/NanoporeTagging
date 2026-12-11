@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.39.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.40.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.39.tar.gz
-cd nanotag-0.1.39
+tar xzf nanotag-0.1.40.tar.gz
+cd nanotag-0.1.40
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -325,6 +325,16 @@ set, from the **🔧 Fix** button on a set's row (Annotation sets page or Annota
 traps…** on the Quality control page, or the **Fix: rule-based landmarks** card under the 🧠 Neural
 network / Fix tab:
 
+- **Guess windows** (0.1.40) is for recordings with no event windows: it finds the traps in every
+  recording's optical signal and makes a set of their windows, with each trap's points guessed too if
+  "and each trap's points" is ticked (the default). A trap is a sharp rise followed by a sharp fall,
+  the level between them above the level on both sides; "sharp" is a change over 50 ms at least 3 times
+  the typical 50 ms change of that recording (200 Hz, 25 ms running median). Pieces less than 0.4 s
+  apart are one trap (a dip in a plateau); each window runs from 60 ms before the rise to 60 ms after
+  the fall. On the 685 traps jake checked (BDS 027) it found about two in three, judged on the second of
+  signal around each, so expect misses and some extra windows: correct them in QC. To measure it on a
+  whole experiment that has windows, run Guess windows there (points unticked) and ⚖ Compare its set
+  with the windows set: found / missed / extra per file.
 - **Guess traps without NN** places every point from each event's window alone, as **Fix all** does.
   Start it from the set that holds the windows (for example the imported event CSVs).
 - **Fix traps** moves the points you choose and keeps the others: *O2 only*, *O2 and E1–E4* (O1 and O3

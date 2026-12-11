@@ -6,6 +6,7 @@ runs them in separate processes. Each job function receives a JobContext for
 logging and progress; results are written to the database.
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -421,6 +422,8 @@ def job_fix(params, ctx, job):
     from .qc import ELEC_VAL as QC_ELEC_VAL, OPT_VAL as QC_OPT_VAL
 
     mode = params.get("mode") or "fix"
+    if mode == "windows":
+        return _fix_windows(params, ctx, job)
     part = "all" if mode == "guess" else (params.get("part") or "o2")
     if mode not in ("guess", "fix") or part not in AL.FIX_PARTS:
         raise ValueError(f"unknown Fix mode {mode!r} or part {part!r}")
@@ -505,6 +508,94 @@ def job_fix(params, ctx, job):
         ctx.log(f"  {rec['file_name'] if rec else rec_id}: saved {len(out)} event(s)")
     ctx.log(f"Done: {stats}")
     return {"set_id": out_id, "set_name": out_name, **stats}
+
+
+def _whole_optical(rec):
+    """(t, optical) of a whole recording at >= fixer.WIN_RATE: the coarsest zoom level that fast enough
+    (mean of its min and max), else the display signal itself."""
+    from . import fixer, store
+    attrs = store.group_attrs(rec["zarr_path"])
+    fs, n = float(rec["display_fs"]), int(rec["display_n"])
+    ch = int(rec["role_opt"])
+    factor = int(attrs.get("pyramid_factor", 10) or 10)
+    best = None
+    for L in sorted(attrs.get("levels", []) or []):
+        if fs / factor ** L >= fixer.WIN_RATE:
+            best = L
+    if best:
+        lf = factor ** best
+        nl = int(math.ceil(n / lf))
+        mn = store._read_1d(rec["zarr_path"], f"pyr{best}", ch, 0, nl, sub=0)
+        mx = store._read_1d(rec["zarr_path"], f"pyr{best}", ch, 0, nl, sub=1)
+        y = (np.asarray(mn, dtype=float) + np.asarray(mx, dtype=float)) / 2
+        return (np.arange(len(y)) + 0.5) * lf / fs, y, fs / lf
+    y = np.asarray(store._read_1d(rec["zarr_path"], "display", ch, 0, n), dtype=float)
+    return np.arange(len(y)) / fs, y, fs
+
+
+def _fix_windows(params, ctx, job):
+    """Guess windows (0.1.40): the traps found in every ready recording's optical signal (fixer.guess_windows)
+    as a new set of windows; with points=True each window also gets Fix all's points."""
+    from . import fixer
+    from .qc import ELEC_VAL as QC_ELEC_VAL, OPT_VAL as QC_OPT_VAL
+    exp_id = int(params["experiment_id"])
+    points = bool(params.get("points"))
+    with db() as con:
+        recs = rows(con, "SELECT * FROM recordings WHERE experiment_id=? ORDER BY file_name", (exp_id,))
+    ready = [r for r in recs if r["status"] == "ready" and r["zarr_path"] and r["role_opt"] is not None]
+    if not ready:
+        raise ValueError("No ingested recording with an optical channel in this experiment.")
+    t_run = time.time()
+    what = "guessed windows and points" if points else "guessed windows"
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(t_run))
+    out_name = A.unique_set_name(exp_id, params.get("out_name") or f"Fix · {what} · {stamp} · {job['created_by']}")
+    out_id = A.create_set(exp_id, out_name, job["created_by"], kind="nn", formula="nn",
+                          source={"job_id": job["id"], "algorithm": "FIX", "mode": "windows", "part": "all" if points else None,
+                                  "script": "fixer.py", "nanotag_version": cfg().VERSION, "fix_params": fixer.params(),
+                                  "run_at": t_run, "run_by": job["created_by"]})
+    ctx.log(f"Guess windows{' and points' if points else ''} in {len(ready)} recording(s); output set '{out_name}' (id {out_id})")
+    total = 0
+    for k, rec in enumerate(ready):
+        t, y, rate = _whole_optical(rec)
+        wins = fixer.guess_windows(t, y, rate)
+        evs = []
+        for no, (a, b, rz, fz) in enumerate(wins, 1):
+            ev = {"event_no": no, "window_start": round(a, 5), "window_end": round(b, 5),
+                  "notes": f"Fix windows: rise {rz:.1f}x, fall {fz:.1f}x the typical change"}
+            if points:
+                try:
+                    r = fixer.fix({"recording_id": rec["id"], "window_start": a, "window_end": b}, "all")
+                    moved = {f: v for f, v in r["times"].items() if f in fixer.OPT_F + fixer.ELEC_F}
+                    ev.update(moved)
+                    ev.update(_fix_values(rec, moved, QC_OPT_VAL, QC_ELEC_VAL))
+                except fixer.FixError as ex:
+                    ev["notes"] += f"; Fix could not guess the points: {ex}"
+            evs.append(ev)
+        if evs:
+            A.insert_events(out_id, rec["id"], evs, job["created_by"], action="fix")
+        total += len(evs)
+        ctx.log(f"  {rec['file_name']}: {len(evs)} window(s)")
+        ctx.progress((k + 1) / len(ready), f"{k + 1}/{len(ready)} recordings")
+    ctx.log(f"Done: {total} window(s)")
+    return {"set_id": out_id, "set_name": out_name, "windows": total}
+
+
+def _fix_values(rec, times, opt_val, elec_val):
+    from . import store
+    out = {}
+    fs, n = float(rec["display_fs"]), int(rec["display_n"])
+    for f, t in times.items():
+        if t is None:
+            continue
+        if f in opt_val:
+            for k, role in zip(opt_val[f], ("role_opt", "role_optref")):
+                if rec.get(role) is not None:
+                    v = store.values_at(rec["zarr_path"], int(rec[role]), [t], fs, n)[0]
+                    out[k] = float(v) if np.isfinite(v) else None
+        elif f in elec_val and rec.get("role_elec") is not None:
+            v = store.values_at(rec["zarr_path"], int(rec["role_elec"]), [t], fs, n)[0]
+            out[elec_val[f]] = float(v) if np.isfinite(v) else None
+    return out
 
 
 # ------------------------------------------------------------------ clustering

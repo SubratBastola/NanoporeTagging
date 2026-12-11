@@ -60,6 +60,13 @@ def describe(src, kind="nn"):
     when = ""
     if src.get("run_at"):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(src["run_at"]))
+    if algo == "FIX" and src.get("mode") == "windows":
+        short = "Fix · guessed windows" + (" and points" if src.get("part") else "")
+        long_ = ("Fix (fixer.py) found the traps' windows in the optical signal of every recording"
+                 + (" and guessed their points" if src.get("part") else "")
+                 + (f", NanoTag {src['nanotag_version']}" if src.get("nanotag_version") else "")
+                 + (f", run {when} by {src.get('run_by')}" if when else ""))
+        return short, long_
     if algo == "FIX":
         part = FIX_PARTS.get(src.get("part") or "all", ("", src.get("part") or ""))
         short = "Fix · " + ("guess from windows" if src.get("mode") == "guess" else "fixed " + part[1])
