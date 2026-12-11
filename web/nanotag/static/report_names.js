@@ -18,8 +18,11 @@
 //     the values on the three chosen axes.
 //     "Show radar" adds a radar plot of every feature of the event, as its rank among all the run's events,
 //     with its cluster's median ranks for comparison. "Show histograms" (0.1.35, off by default) adds under it
-//     one histogram per feature (duration, OSC, ...): of the cluster of the kept (clicked) event, with the event
-//     marked, over the shape of all the run's events; with no event kept, of all the run's events;
+//     one histogram per feature (duration, OSC, ...): of the cluster of the hovered (Live preview) or kept
+//     (clicked) event, with the event marked, over the shape of all the run's events; otherwise of all the
+//     run's events. 0.1.37: 48 bins, a y axis, and a "Feature histograms" section at the end of the Report
+//     tab and of Explore other K (all events, then each cluster), printed and in Download HTML unless its
+//     Show box is unticked;
 //   * the 3D plots keep rotating: the print snapshot of the 3D Explorer is drawn from the live plot only
 //     when printing (no hidden copy of the plot per change), plots are not updated in the middle of a
 //     drag, and the Explore tab's plot is sized when that tab is first shown.
@@ -97,6 +100,10 @@
     '.nt-ev-panel label.nt-ev-rl{display:block;margin-top:2px}' +
     '.nt-ev-panel label.nt-ev-hl{display:block;margin-top:2px}' +
     '.nt-ev-hist{width:290px;display:block;margin:6px 0;border:1px solid #e5e7eb;border-radius:6px}' +
+    '.nt-hs-row{border:1px solid #e5e7eb;border-radius:8px;padding:6px 8px;margin:8px 0;break-inside:avoid;page-break-inside:avoid}' +
+    '.nt-hs-title{font-weight:600;font-size:13px;margin:0 0 4px}.nt-hs-title .nt-med-n{font-weight:400;color:#6b7280}' +
+    '.nt-hs-plots{display:flex;flex-wrap:wrap;gap:6px}.nt-hs-plots canvas{display:block;border:1px solid #f1f5f9;border-radius:6px}' +
+    '@media print{.nt-hs-off,.nt-hs-toggle{display:none !important}}' +
     '.nt-exp-head{font-size:24px;font-weight:700;color:#0f172a;margin:2px 0 4px;line-height:1.25}' +
     '.nt-exp-head .l{font-size:13px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.04em;display:block}' +
     '.nt-exp-head .o{font-size:13px;font-weight:400;color:#475569}' +
@@ -541,6 +548,7 @@
         ['x', 'y', 'z'].forEach(function (a) { var s = document.getElementById('nt-ex-' + a); if (s) s.disabled = false; });
         if (note) note.textContent = '';
         applyExploreAxes();
+        hsSecs.forEach(function (x) { if (!x.drawn) drawHsec(x); });     // the clusters at other K are here now
       })
       .catch(function (e) {
         if (note) note.textContent = 'Axis choices are not available for this run (' + e.message + ').';
@@ -640,9 +648,9 @@
       '<label class="nt-ev-rl" title="Every feature of the event as its rank among all events of the run ' +
       '(centre = lowest, edge = highest); dashed: the median ranks of its cluster"><input type="checkbox" ' +
       'class="nt-ev-radar-show"> Show radar</label><canvas class="nt-ev-radar"></canvas>' +
-      '<label class="nt-ev-hl" title="One histogram per feature. With a point clicked: its cluster\u2019s events, ' +
-      'the event marked, over the shape of all the run\u2019s events (grey). With no point clicked: all the ' +
-      'run\u2019s events."><input type="checkbox" class="nt-ev-hist-show"> Show histograms</label>' +
+      '<label class="nt-ev-hl" title="One histogram per feature. With a point under the mouse (Live preview) or ' +
+      'clicked: its cluster\u2019s events, the event marked, over the shape of all the run\u2019s events (grey). ' +
+      'Otherwise: all the run\u2019s events."><input type="checkbox" class="nt-ev-hist-show"> Show histograms</label>' +
       '<canvas class="nt-ev-hist"></canvas>' +
       '<div class="nt-ev-info"></div><div class="nt-ev-extra"></div>' +
       '<div class="nt-ev-nav" style="display:none"><button type="button" class="nt-ev-prev">◀</button>' +
@@ -691,6 +699,13 @@
     P.querySelector('.nt-ev-prev').onclick = function () { step(st, -1); };
     P.querySelector('.nt-ev-next').onclick = function () { step(st, 1); };
     gd.on('plotly_hover', function (d) {
+      if (st.live && !st.pin && d && d.points && d.points.length) {     // the histograms follow the mouse
+        var hp = d.points[0], hc = clusterOfTrace(gd, hp.curveNumber);
+        if (hc != null) {
+          st.hoverT = {k: kOfTrace(id, hp.curveNumber), c: hc, j: hp.pointNumber, trace: hp.curveNumber};
+          if (showHist) drawHistograms(st, histTarget(st));
+        }
+      }
       if (!showGraph || !st.live || st.pin || !d || !d.points || !d.points.length) return;
       var p = d.points[0];
       var c = clusterOfTrace(gd, p.curveNumber);
@@ -699,6 +714,10 @@
       var t = {k: kOfTrace(id, p.curveNumber), c: c, j: p.pointNumber, trace: p.curveNumber};
       if (localData(t)) { show(st, t); return; }           // cached: at once
       st.timer = setTimeout(function () { show(st, t); }, 120);
+    });
+    gd.on('plotly_unhover', function () {
+      st.hoverT = null;
+      if (showHist) drawHistograms(st, histTarget(st));
     });
     gd.on('plotly_click', function (d) {
       if (!d || !d.points || !d.points.length) return;
@@ -730,6 +749,7 @@
     if (e.key !== 'Escape') return;
     Object.keys(evPanels).forEach(function (k) {
       var st = evPanels[k];
+      st.hoverT = null;
       if (st.pin || !st.live) { st.live = true; pinTo(st, null); }
     });
   });
@@ -930,7 +950,7 @@
         extra = P.querySelector('.nt-ev-extra'), nav = P.querySelector('.nt-ev-nav'),
         view = P.querySelector('.nt-ev-view') || document.createElement('a');
     P.querySelector('.nt-ev-live').checked = st.live;
-    drawHistograms(st, st.pin);
+    drawHistograms(st, histTarget(st));
     var drawGraph = showGraph && t, rc = P.querySelector('.nt-ev-radar'), drawRadar = showRadar && t;
     cv.style.display = drawGraph ? 'block' : 'none';
     rc.style.display = drawRadar ? 'block' : 'none';
@@ -1040,10 +1060,11 @@
     ctx.fillStyle = '#374151'; ctx.fillText(name, x, 259);
     ctx.fillStyle = '#6b7280'; ctx.fillText('rank among the run\u2019s events: centre lowest, edge highest', 8, 12);
   }
-  // ---- histograms of every feature (0.1.35): the kept (clicked) event's cluster, the event marked, over the
-  // shape of all the run's events; with no event kept, all the run's events. Bins are the same for both: 24 over
-  // the 1st-99th percentile of all the run's values, values beyond go in the end bins.
-  var HB = 24, HROW = 74, HTOP = 30;
+  // ---- histograms of every feature (0.1.35; 0.1.37: 48 bins, y axis, Live preview, report section). Bins
+  // are the same everywhere: HB over the 1st-99th percentile of all the run's values, values beyond go in
+  // the end bins. Heights are shares of each group's own events, so a cluster and all events compare.
+  var HB = 48;
+  function histTarget(st) { return st.pin || (st.live ? st.hoverT : null) || null; }
   function histBins() {
     if (PV.hbins) return PV.hbins;
     var V = PV.man.values, F = PV.man.features.length, out = [];
@@ -1059,8 +1080,12 @@
     }
     return (PV.hbins = out);
   }
+  function allIdx() {
+    if (!PV.allIdx) { PV.allIdx = []; for (var i = 0; i < PV.man.values.length; i++) PV.allIdx.push(i); }
+    return PV.allIdx;
+  }
   function binOf(b, x) { return Math.max(0, Math.min(HB - 1, Math.floor((x - b.lo) / (b.hi - b.lo) * HB))); }
-  function counts(f, idx) {
+  function shares(f, idx) {
     var b = histBins()[f], V = PV.man.values, c = [], n = 0;
     for (var k = 0; k < HB; k++) c.push(0);
     for (var j = 0; j < idx.length; j++) {
@@ -1068,8 +1093,53 @@
       if (x === null || x === undefined || !isFinite(x)) continue;
       c[binOf(b, x)]++; n++;
     }
-    return {c: c, n: n};
+    return c.map(function (x) { return n ? x / n : 0; });
   }
+  function rgbOf(col) {
+    var h = String(col).replace('#', '');
+    return h.length === 6 ? [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)] : [100, 116, 139];
+  }
+  function pctTxt(x) { var p = 100 * x; return (p >= 10 ? p.toFixed(0) : p.toFixed(1)) + '%'; }
+  // one histogram in the box (x, y, w, h): title on top, y axis "% of events" on the left, the value range
+  // under it. fa: all events' shares; fc: the cluster's (or null); col: its color; pv: the event's value
+  function histPlot(ctx, x, y, w, h, f, fa, fc, col, pv) {
+    var b = histBins()[f], lab = String((PV.man.feature_labels || PV.man.features)[f] || PV.man.features[f]);
+    var L = 34, T = 14, Bm = 12, X0 = x + L, W = w - L - 4, top = y + T + 6, bh = h - T - 6 - Bm, base = top + bh;
+    var mx = Math.max.apply(null, fa.concat(fc || [])) || 1, BW = W / HB, rgb = rgbOf(col);
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.font = '10.5px sans-serif'; ctx.fillStyle = '#374151';
+    var tl = lab + (pv !== null && pv !== undefined ? ':  ' + fmt(pv) : '');
+    while (tl.length > 4 && ctx.measureText(tl).width > w - 4) tl = tl.slice(0, -2) + '…';
+    ctx.fillText(tl, x + 2, y + 11);
+    for (var k = 0; k < HB; k++) {
+      var hh = fa[k] / mx * bh;
+      ctx.fillStyle = fc ? '#e5e7eb' : 'rgba(' + rgb.join(',') + ',0.75)';
+      ctx.fillRect(X0 + k * BW + 0.25, base - hh, Math.max(0.5, BW - 0.5), hh);
+    }
+    if (fc) for (k = 0; k < HB; k++) {
+      var hc = fc[k] / mx * bh;
+      ctx.fillStyle = 'rgba(' + rgb.join(',') + ',0.62)';
+      ctx.fillRect(X0 + k * BW + 0.75, base - hc, Math.max(0.5, BW - 1.5), hc);
+    }
+    ctx.strokeStyle = '#9ca3af'; ctx.lineWidth = 1;                // axes
+    ctx.beginPath(); ctx.moveTo(X0 - 0.5, top); ctx.lineTo(X0 - 0.5, base + 0.5); ctx.lineTo(X0 + W, base + 0.5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(X0 - 3, top + 0.5); ctx.lineTo(X0, top + 0.5); ctx.stroke();
+    ctx.font = '9px sans-serif'; ctx.fillStyle = '#6b7280';
+    ctx.textAlign = 'right'; ctx.fillText(pctTxt(mx), X0 - 4, top + 7); ctx.fillText('0', X0 - 4, base + 1);
+    ctx.save(); ctx.translate(x + 8, top + bh / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center';
+    ctx.fillText('% of events', 0, 0); ctx.restore();
+    ctx.textAlign = 'left'; ctx.fillText(fmt(b.lo), X0, base + 11);
+    var hs = fmt(b.hi); ctx.fillText(hs, X0 + W - ctx.measureText(hs).width, base + 11);
+    if (pv !== null && pv !== undefined && isFinite(pv)) {        // the event: a line and a triangle on top
+      var xr = (pv - b.lo) / (b.hi - b.lo), xp = X0 + Math.max(0, Math.min(1, xr)) * W;
+      ctx.strokeStyle = '#111827'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(xp, top - 1); ctx.lineTo(xp, base); ctx.stroke();
+      ctx.fillStyle = '#111827'; ctx.beginPath();
+      ctx.moveTo(xp - 4, top - 6); ctx.lineTo(xp + 4, top - 6); ctx.lineTo(xp, top); ctx.closePath(); ctx.fill();
+      if (xr < 0 || xr > 1) { ctx.font = '9px sans-serif'; ctx.fillText(xr < 0 ? '← beyond' : 'beyond →', xr < 0 ? xp + 5 : xp - 48, top + 8); }
+    }
+  }
+  var HROW = 92, HTOP = 30;
   function drawHistograms(st, t) {
     var P = st.P, cv = P.querySelector('.nt-ev-hist');
     if (!showHist) { cv.style.display = 'none'; return; }
@@ -1082,70 +1152,114 @@
       ctx.fillStyle = '#6b7280'; ctx.font = '12px sans-serif'; ctx.textBaseline = 'alphabetic'; ctx.fillText(text, 8, 24);
     }
     if (!PV.man) {
-      msg('Loading the run\u2019s feature values\u2026');
+      msg('Loading the run’s feature values…');
       loadManifest().then(function () { Object.keys(evPanels).forEach(function (k) { renderPanel(evPanels[k]); }); },
                           function (e) { msg('No feature values: ' + (e && e.message || 'not available')); });
       return;
     }
     if (!PV.man.values) { msg('No feature values for histograms in this report.'); return; }
-    var V = PV.man.values, F = PV.man.features.length, all = PV.allIdx;
-    if (!all) { all = PV.allIdx = []; for (var i = 0; i < V.length; i++) all.push(i); }
+    var V = PV.man.values, F = PV.man.features.length, all = allIdx();
     var pos = t ? posOf(t.k, t.c) : null, pi = (t && pos) ? pointIndex(t) : null;
-    cv.setAttribute('data-shows', pos ? 'C' + t.c + ' K' + t.k : 'all');
     var col = pos ? colorOf(t.k, t.c) : '#64748b';
+    cv.setAttribute('data-shows', pos ? 'C' + t.c + ' K' + t.k : 'all');
     var H = HTOP + F * HROW + 4;
     cv.width = 290 * r; cv.height = H * r; cv.style.height = H + 'px';
     ctx.setTransform(r, 0, 0, r, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 290, H);
     ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
-    // heading: what is shown
     ctx.font = 'bold 11px sans-serif'; ctx.fillStyle = '#111827';
     var title = pos ? head(t.k, t.c) + ' (K = ' + t.k + '): ' + pos.length + ' events' : 'All ' + V.length + ' events of the run';
-    while (title.length > 4 && ctx.measureText(title).width > 280) title = title.slice(0, -2) + '\u2026';
+    while (title.length > 4 && ctx.measureText(title).width > 280) title = title.slice(0, -2) + '…';
     ctx.fillText(title, 6, 13);
     ctx.font = '9.5px sans-serif'; ctx.fillStyle = '#6b7280';
-    ctx.fillText(pos ? 'bars: the cluster \u00b7 grey: all events \u00b7 line: this event (shares of each)'
-                     : 'share of the events per bin; click a point for its cluster', 6, 25);
-    var h = col.replace('#', ''), rgb = h.length === 6 ? [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)] : [100, 116, 139];
-    var bins = histBins(), X0 = 8, W = 274, BW = W / HB;
+    ctx.fillText(pos ? 'bars: the cluster · grey: all events · line: this event'
+                     : 'point at or click a point for its cluster', 6, 25);
     for (var f = 0; f < F; f++) {
-      var y0 = HTOP + f * HROW, top = y0 + 24, bh = 34, base = top + bh;
-      var ca = counts(f, all), cc = pos ? counts(f, pos) : null;
-      var fa = ca.c.map(function (x) { return ca.n ? x / ca.n : 0; });
-      var fc = cc ? cc.c.map(function (x) { return cc.n ? x / cc.n : 0; }) : null;
-      var mx = Math.max.apply(null, fa.concat(fc || [])) || 1;
-      var b = bins[f], lab = String((PV.man.feature_labels || PV.man.features)[f] || PV.man.features[f]);
-      var pv = (pi != null && V[pi]) ? V[pi][f] : null;
-      ctx.font = '10.5px sans-serif'; ctx.fillStyle = '#374151';
-      var tl = lab + (pv !== null && pv !== undefined ? ':  ' + fmt(pv) : '');
-      while (tl.length > 4 && ctx.measureText(tl).width > 280) tl = tl.slice(0, -2) + '\u2026';
-      ctx.fillText(tl, X0 - 2, y0 + 11);
-      for (var k = 0; k < HB; k++) {                 // all events: grey (solid when nothing is shown)
-        var hh = fa[k] / mx * bh;
-        ctx.fillStyle = fc ? '#e5e7eb' : 'rgba(' + rgb.join(',') + ',0.75)';
-        ctx.fillRect(X0 + k * BW + 0.5, base - hh, BW - 1, hh);
-      }
-      if (fc) {                                      // the cluster, in its color, over them
-        for (k = 0; k < HB; k++) {
-          var hc = fc[k] / mx * bh;
-          ctx.fillStyle = 'rgba(' + rgb.join(',') + ',0.6)';
-          ctx.fillRect(X0 + k * BW + 2, base - hc, BW - 4, hc);
-        }
-      }
-      ctx.strokeStyle = '#9ca3af'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(X0, base + 0.5); ctx.lineTo(X0 + W, base + 0.5); ctx.stroke();
-      ctx.font = '9px sans-serif'; ctx.fillStyle = '#6b7280';
-      ctx.fillText(fmt(b.lo), X0, base + 11);
-      var hs = fmt(b.hi); ctx.fillText(hs, X0 + W - ctx.measureText(hs).width, base + 11);
-      if (pv !== null && pv !== undefined && isFinite(pv)) {   // the event: a line and a triangle on top
-        var xr = (pv - b.lo) / (b.hi - b.lo), xp = X0 + Math.max(0, Math.min(1, xr)) * W;
-        ctx.strokeStyle = '#111827'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(xp, top - 2); ctx.lineTo(xp, base); ctx.stroke();
-        ctx.fillStyle = '#111827'; ctx.beginPath();
-        ctx.moveTo(xp - 4, top - 7); ctx.lineTo(xp + 4, top - 7); ctx.lineTo(xp, top - 1); ctx.closePath(); ctx.fill();
-        if (xr < 0 || xr > 1) { ctx.font = '9px sans-serif'; ctx.fillText(xr < 0 ? '\u2190 beyond' : 'beyond \u2192', xr < 0 ? xp + 5 : xp - 48, top + 6); }
-      }
+      histPlot(ctx, 4, HTOP + f * HROW, 284, HROW - 4, f, shares(f, all), pos ? shares(f, pos) : null, col,
+               (pi != null && V[pi]) ? V[pi][f] : null);
     }
+  }
+  // ---- "Feature histograms" section (0.1.37): at the end of the Report tab (the report's K) and of Explore
+  // other K (the K chosen there): all events, then each cluster. Show off hides it, leaves it out of the PDF
+  // and of Download HTML.
+  var HSEC_KEY = 'nanotag-show-hist-section', showHsec = true, hsSecs = [];
+  try { showHsec = window.localStorage.getItem(HSEC_KEY) !== '0'; } catch (e) {}
+  function histSection(tab, kOf) {
+    var host = document.getElementById(tab);
+    if (!host || (EXPORT && (R.hists === false || !DATA.manifest))) return;
+    var sec = document.createElement('div');
+    sec.className = 'nt-hs';
+    sec.innerHTML = '<h2>Feature histograms<label class="nt-hs-toggle nt-med-toggle" title="Untick to hide this section; it is ' +
+      'then also left out of Save as PDF' + (EXPORT ? '.' : ' and of Download HTML.') + '"><input type="checkbox" class="nt-hs-show"> ' +
+      'Show</label></h2><div class="card nt-hs-body"></div>';
+    host.appendChild(sec);
+    var st = {sec: sec, body: sec.querySelector('.nt-hs-body'), kOf: kOf, drawn: null};
+    var cb = sec.querySelector('.nt-hs-show');
+    cb.checked = showHsec;
+    cb.onchange = function () {
+      showHsec = cb.checked;
+      try { window.localStorage.setItem(HSEC_KEY, showHsec ? '1' : '0'); } catch (e) {}
+      hsSecs.forEach(function (x) { x.sec.querySelector('.nt-hs-show').checked = showHsec; drawHsec(x); });
+      exportHref();
+    };
+    hsSecs.push(st);
+    drawHsec(st);
+  }
+  function drawHsec(st) {
+    st.sec.classList.toggle('nt-hs-off', !showHsec);
+    st.body.style.display = showHsec ? '' : 'none';
+    if (!showHsec) return;
+    var k = st.kOf();
+    if (k == null) return;
+    var want = k + '|' + JSON.stringify(names[String(k)] || {}) + '|' + paletteFor(k).join();
+    if (st.drawn === want) return;
+    st.drawn = want;
+    st.body.innerHTML = '<div class="nt-note">Loading the run’s feature values…</div>';
+    loadManifest().then(function () {
+      if (st.drawn !== want) return;
+      var L = labelsFor(k);
+      if (!PV.man.values || !L) {
+        st.drawn = null;
+        st.body.innerHTML = '<div class="nt-note">' + (PV.man.values ? 'The clusters at K = ' + k + ' are not loaded yet.'
+                                                                      : 'No feature values for histograms in this report.') + '</div>';
+        return;
+      }
+      fillHsec(st, k, L);
+    }, function (e) {
+      st.drawn = null;
+      st.body.innerHTML = '<div class="nt-note">Not available: ' + esc(e.message || '') + '</div>';
+    });
+  }
+  function fillHsec(st, k, L) {
+    var F = PV.man.features.length, all = allIdx(), n = all.length, B = st.body, W = 230, H = 108;
+    B.innerHTML = '<div class="nt-note">K = ' + k + '. One histogram per feature, ' + HB + ' bins over the 1st–99th ' +
+      'percentile of all ' + n + ' events (values beyond are counted in the end bins). Heights are the share of ' +
+      'each group’s own events; grey behind a cluster: all events.</div>';
+    var fa = [];
+    for (var f = 0; f < F; f++) fa.push(shares(f, all));
+    var groups = [{c: null, idx: all}];
+    for (var c = 0; c < k; c++) groups.push({c: c, idx: posOf(k, c) || []});
+    groups.forEach(function (g) {
+      var row = document.createElement('div'); row.className = 'nt-hs-row';
+      row.dataset.c = g.c == null ? 'all' : String(g.c);
+      var t = document.createElement('div'); t.className = 'nt-hs-title';
+      t.innerHTML = g.c == null ? 'All events <span class="nt-med-n">(n=' + n + ')</span>'
+        : '<span class="nt-dot" style="background:' + colorOf(k, g.c) + '"></span>' + esc(label(k, g.c)).replace(/\n/g, ' · ') +
+          ' <span class="nt-med-n">(n=' + g.idx.length + ', ' + (n ? (100 * g.idx.length / n).toFixed(1) : 0) + '%)</span>';
+      row.appendChild(t);
+      var plots = document.createElement('div'); plots.className = 'nt-hs-plots';
+      for (var f = 0; f < F; f++) {
+        var cv = document.createElement('canvas'), r = window.devicePixelRatio || 1;
+        cv.width = W * r; cv.height = H * r; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+        var ctx = cv.getContext('2d'); ctx.setTransform(r, 0, 0, r, 0, 0);
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+        histPlot(ctx, 2, 2, W - 4, H - 4, f, fa[f], g.c == null ? null : shares(f, g.idx),
+                 g.c == null ? '#64748b' : colorOf(k, g.c), null);
+        plots.appendChild(cv);
+      }
+      row.appendChild(plots);
+      B.appendChild(row);
+    });
   }
   // the event as tagged: one row per channel (optical, optical ref, electrical), its span shaded in the
   // cluster's color, the landmarks as dots (O1-O3, R1-R3, E1-E4)
@@ -1442,6 +1556,7 @@
   function exportHref() {
     var a = document.getElementById('nt-export-btn'), q = [];
     if (!showMed) q.push('medians=0');
+    if (!showHsec) q.push('hists=0');
     if (!showSrc) q.push('source=0');
     if (a && URLS.export) a.href = URLS.export + (q.length ? '?' + q.join('&') : '');
   }
@@ -1499,6 +1614,8 @@
   function setupMedians() {
     medSection('tab-report', function () { return VK; }, 'report');
     medSection('tab-explore', exploreK, 'explore');
+    histSection('tab-report', function () { return VK; });
+    histSection('tab-explore', exploreK);
     exportHref();
   }
 
@@ -1613,6 +1730,7 @@
   function drawAll() {
     drawKbreak(); drawExplore(); drawFigs(); drawPlots();
     medSecs.forEach(drawMed);
+    hsSecs.forEach(drawHsec);
     Object.keys(evPanels).forEach(function (k) { renderPanel(evPanels[k]); });
   }
 
@@ -1622,6 +1740,7 @@
       var r = origK.apply(this, arguments);
       drawExplore();
       medSecs.forEach(drawMed);
+      hsSecs.forEach(drawHsec);
       var ek = evPanels.exploreK3d;
       if (ek && (ek.pin || !ek.live)) { ek.live = true; pinTo(ek, null); }
       return r;

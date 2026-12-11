@@ -522,11 +522,14 @@ def check_browser(srv, run, ck, chromium):
         pg.locator(".nt-ev-radar-show").first.uncheck()
         assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-radar')).display") == "none"
         pg.locator(".nt-ev-radar-show").first.check()
-        # 0.1.35: feature histograms under the radar (off by default): all events while no point is clicked,
-        # the clicked event's cluster with the event marked (a dark line) once one is
+        # 0.1.35 / 0.1.37: feature histograms under the radar (off by default): the hovered event's cluster
+        # (Live preview), all events when the mouse leaves the points, the clicked event's cluster with the
+        # event marked (a dark line) once one is kept
         assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-hist')).display") == "none"
         pg.locator(".nt-ev-hist-show").first.check()
         assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-hist')).display") == "block"
+        pg.wait_for_function("/^C\\d+ K\\d+$/.test(document.querySelector('.nt-ev-hist').getAttribute('data-shows'))", timeout=30000)
+        pg.evaluate("document.getElementById('explorer3d').emit('plotly_unhover', {})")
         pg.wait_for_function("document.querySelector('.nt-ev-hist').getAttribute('data-shows') === 'all'", timeout=30000)
         assert pg.evaluate("document.querySelector('.nt-ev-hist').height") > 200
         dark = ("(sel => { const c = document.querySelector(sel), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;"
@@ -541,8 +544,20 @@ def check_browser(srv, run, ck, chromium):
         assert ink_all > 2000 and ink_ev > 2000 and n_ev > n_all + 100, (n_all, n_ev, ink_all, ink_ev)
         man = srv.session().get(f"{srv.base}/api/cluster/{rid}/previews?vk={run['final_k']}").json()
         assert len(man["values"]) == man["n"] and len(man["values"][0]) == len(man["features"]), "manifest values"
-        print(f"  [browser] Show histograms: {len(man['features'])} feature histograms, all events, then the clicked "
-              f"event's cluster ({shows}) with the event marked")
+        print(f"  [browser] Show histograms: {len(man['features'])} feature histograms, the hovered event's cluster, all "
+              f"events when not hovering, the clicked event's cluster ({shows}) with the event marked")
+        # 0.1.37: the Feature histograms section: all events, then each cluster, one histogram per feature
+        nf = len(man["features"])
+        pg.wait_for_function(f"document.querySelectorAll('#tab-report .nt-hs-row').length === {run['final_k'] + 1}", timeout=30000)
+        assert pg.locator("#tab-report .nt-hs-row").first.locator("canvas").count() == nf
+        assert pg.locator("#tab-report .nt-hs-row[data-c='all']").count() == 1
+        pg.locator("#tab-report .nt-hs-show").uncheck()
+        assert pg.evaluate("getComputedStyle(document.querySelector('#tab-report .nt-hs-body')).display") == "none"
+        assert "hists=0" in pg.locator("#nt-export-btn").get_attribute("href")
+        pg.locator("#tab-report .nt-hs-show").check()
+        assert "hists=0" not in (pg.locator("#nt-export-btn").get_attribute("href") or "")
+        print(f"  [browser] Feature histograms section: all events and {run['final_k']} clusters x {nf} features; Show off hides it "
+              f"and leaves it out of Download HTML")
         sizes = pg.evaluate("document.getElementById('explorer3d').data[0].marker.size")
         assert isinstance(sizes, list) and sizes[2] > sizes[0], sizes
         pg.locator(".nt-ev-next").first.click()
@@ -728,6 +743,7 @@ def check_browser(srv, run, ck, chromium):
         assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-radar')") > 300, "radar drawn"
         q.locator(".nt-ev-panel .nt-ev-hist-show").first.check()
         assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-hist')") > 1000, "histograms drawn in the exported copy"
+        q.wait_for_function(f"document.querySelectorAll('#tab-report .nt-hs-row').length === {run['final_k'] + 1}", timeout=30000)
         pos = q.locator(".nt-ev-panel .nt-ev-pos").first.inner_text()
         q.locator(".nt-ev-panel .nt-ev-next").first.click()
         time.sleep(0.3)
@@ -738,6 +754,7 @@ def check_browser(srv, run, ck, chromium):
         q.select_option("#k-select", str(ck))
         q.wait_for_function(f"document.querySelectorAll('#tab-explore .nt-med-card').length === {ck}", timeout=30000)
         assert q.locator("#tab-report .nt-med-card").count() == run["final_k"]
+        q.wait_for_function(f"document.querySelectorAll('#tab-explore .nt-hs-row').length === {ck + 1}", timeout=30000)
         q2 = ctx.new_page()
         q2.on("pageerror", lambda e: errors.append(f"export pageerror: {e}"))
         q2.goto((srv.data / "export_check" / "report_chosen.html").as_uri())

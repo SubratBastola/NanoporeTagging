@@ -1725,21 +1725,23 @@ def _register_routes(app):
                             f"{_html.escape(str(e))}.</p>", status=409, mimetype="text/html")
         return _serve_report(run, _report_view(run, k))
 
-    def _export_doc(run, view, medians=True, source=True):
+    def _export_doc(run, view, medians=True, source=True, hists=True):
         """The report at this view as one HTML file for people without an account (report_export);
         medians=False leaves out the Cluster median properties section, source=False the Data source
-        section (annotation sets and files)."""
+        section (annotation sets and files), hists=False the Feature histograms section."""
         from . import report_export
         if not Path(view["report"]).exists():
             abort(404)
         script = (Path(app.static_folder) / "report_names.js").read_text(encoding="utf-8")
-        return report_export.cached(run, view, _report_boot(run, view), script, medians=medians, source=source)
+        return report_export.cached(run, view, _report_boot(run, view), script, medians=medians, source=source,
+                                    hists=hists)
 
     def _export_name(run, view):
         return f"{_download_name(run['name'])}_report_K{view['k']}{'-chosen' if view['chosen'] else ''}.html"
 
     def _send_export(run, view):
-        doc = _export_doc(run, view, medians=request.args.get("medians") != "0", source=request.args.get("source") != "0")
+        doc = _export_doc(run, view, medians=request.args.get("medians") != "0", source=request.args.get("source") != "0",
+                          hists=request.args.get("hists") != "0")
         return Response(doc, mimetype="text/html", headers={
             "Content-Disposition": f'attachment; filename="{_export_name(run, view)}"'})
 

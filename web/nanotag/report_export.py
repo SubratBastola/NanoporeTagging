@@ -60,10 +60,11 @@ def _medians(run, k, ks):
     return out
 
 
-def build(run, view, boot, script, medians=True, source=True):
+def build(run, view, boot, script, medians=True, source=True, hists=True):
     """The exported HTML (str). `boot` is the report page's own NANOTAG_REPORT (names, colors, figures,
     palette, Ks); `script` is report_names.js; medians=False leaves out Cluster median properties;
-    source=False leaves out the Data source section (annotation sets and files; the experiment name stays)."""
+    source=False leaves out the Data source section (annotation sets and files; the experiment name stays);
+    hists=False leaves out the Feature histograms section."""
     doc = Path(view["report"]).read_text(encoding="utf-8", errors="replace")
     k = int(view["k"])
     data = {"explore": None, "manifest": None, "previews": None, "previews_note": "", "medians": None}
@@ -95,7 +96,7 @@ def build(run, view, boot, script, medians=True, source=True):
            "colors": boot.get("colors") or {}, "palette": boot.get("palette") or [], "figs": boot.get("figs") or {},
            "chosen_ks": [], "max_lines": boot.get("max_lines"), "max_line": boot.get("max_line"), "urls": {},
            "data": data, "experiment": (boot.get("source") or {}).get("experiment"),
-           "source": boot.get("source") if source else None}
+           "source": boot.get("source") if source else None, "hists": bool(hists)}
     js = json.dumps(out, separators=(",", ":")).replace("</", "<\\/")
     code = script.replace("</script", "<\\/script")
     extra = f"<script>window.NANOTAG_REPORT = {js};</script>\n<script>\n{code}\n</script>\n"
@@ -103,20 +104,20 @@ def build(run, view, boot, script, medians=True, source=True):
     return doc[:i] + extra + doc[i:] if i >= 0 else doc + extra
 
 
-def cached(run, view, boot, script, medians=True, source=True):
+def cached(run, view, boot, script, medians=True, source=True, hists=True):
     """build(), kept as nanotag_previews/<stamp>/export_K<k>_<hash>.html while nothing it shows changes."""
     stamp = RV.preview_stamp(run)
     key = json.dumps([cfg().VERSION, stamp, int(view["k"]), str(view["report"]), boot.get("names"),
                       boot.get("colors"), hashlib.sha1(script.encode()).hexdigest(), bool(medians),
-                      bool(source), boot.get("source")],
+                      bool(source), boot.get("source"), bool(hists)],
                      sort_keys=True, default=str)
     h = hashlib.sha1(key.encode()).hexdigest()[:12]
     d = Path(run["out_dir"]) / "nanotag_previews" / stamp
-    tag = ('' if medians else 'm0') + ('' if source else 's0')
+    tag = ('' if medians else 'm0') + ('' if source else 's0') + ('' if hists else 'h0')
     f = d / f"export_K{int(view['k'])}{tag}_{h}.html"
     if f.exists():
         return f.read_text(encoding="utf-8")
-    doc = build(run, view, boot, script, medians, source)
+    doc = build(run, view, boot, script, medians, source, hists)
     try:
         d.mkdir(parents=True, exist_ok=True)
         for old in d.glob(f"export_K{int(view['k'])}{tag}_*.html"):

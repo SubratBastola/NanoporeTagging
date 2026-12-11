@@ -55,11 +55,11 @@ the old ufw rule. `update.sh` alone keeps whatever port the env file already has
 
 ```bash
 # on your laptop
-scp nanotag-0.1.36.tar.gz oguz@ANIServer:~
+scp nanotag-0.1.37.tar.gz oguz@ANIServer:~
 
 # on ANIServer
-tar xzf nanotag-0.1.36.tar.gz
-cd nanotag-0.1.36
+tar xzf nanotag-0.1.37.tar.gz
+cd nanotag-0.1.37
 sudo ./deploy/install.sh --allow-all --import-root /home/oguz/NanoporeTagging
 ```
 
@@ -544,11 +544,17 @@ Outputs:
     ranks dashed for comparison (its legend names the cluster, with its color). Tooltips show the point's values on the three axes chosen. If the event
     was edited or deleted after the run, the panel says so. Both settings are remembered by the browser.
     **Show histograms** (under the radar, off by default, remembered too) draws one histogram per
-    clustered feature (duration, OSC, entry and exit spike, …). With no point clicked they show all the
-    run's events; once a point is clicked, its cluster's events in the cluster's color over the shape of
-    all events (grey), each as a share of its own events, with the clicked event marked by a black line.
-    Each feature has 24 bins over the 1st–99th percentile of the run's values; values beyond go in the end
-    bins (a marked event beyond them says so). They work in Explore other K and in Download HTML too.
+    clustered feature (duration, OSC, entry and exit spike, …) with a "% of events" axis. It follows
+    **Live preview**: while the mouse is on a point, that event's cluster in the cluster's color over the
+    shape of all events (grey), with the event marked by a black line; off the points, all the run's
+    events; a clicked (kept) event's cluster stays until you press Esc or tick Live preview again.
+    Each feature has 48 bins over the 1st–99th percentile of the run's values; values beyond go in the
+    end bins (a marked event beyond them says so). They work in Explore other K and in Download HTML too.
+  - **Feature histograms** (after Cluster median properties, at the end of the Report tab at the report's
+    K and of Explore other K at the K chosen there): a row for all events, then one per cluster, each
+    with a histogram per feature, the same bins and axis, the cluster over all events in grey. Its
+    **Show** box (ticked by default, remembered by the browser) hides the section; unticked, it is also
+    left out of Save as PDF and of Download HTML. In the PDF a row is never split across pages.
   - **View in Tagger** opens the **cluster view** in a new tab: the Tagger with all files of the event's
     experiment, centred on that event, every event banded in its cluster's color (gray: not clustered),
     the cluster legend, a cluster column in the events table, **Show events of** to keep one cluster
