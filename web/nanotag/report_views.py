@@ -742,7 +742,8 @@ def preview_stamp(run):
 
 def preview_manifest(run, vk):
     """What the page needs besides the previews: the clusters at the report's K (to find a point's event),
-    every event's feature ranks (for the radar) and how the previews are split into files."""
+    every event's feature ranks (for the radar) and values (for the histograms, 0.1.35) and how the
+    previews are split into files."""
     pooled = pd.read_csv(Path(run["out_dir"]) / "pooled_cluster_labels.csv")
     feats = [f for f in pooled.columns if f not in ("source_file", "source_row", "cluster")]
     ranks = feature_ranks(pooled, feats)
@@ -750,7 +751,9 @@ def preview_manifest(run, vk):
     return {"stamp": preview_stamp(run), "n": n, "part_size": PREVIEW_PART,
             "parts": (n + PREVIEW_PART - 1) // PREVIEW_PART, "vk": int(vk),
             "labels_vk": labels_at(run, vk).tolist(), "features": feats, "feature_labels": _labels_of(feats),
-            "ranks": [[None if not np.isfinite(x) else round(float(x), 4) for x in row] for row in ranks]}
+            "ranks": [[None if not np.isfinite(x) else round(float(x), 4) for x in row] for row in ranks],
+            "values": [[None if not np.isfinite(x) else float(f"{x:.6g}") for x in row]
+                       for row in pooled[feats].to_numpy(dtype=float)]}
 
 
 def preview_part(run, part, stamp):

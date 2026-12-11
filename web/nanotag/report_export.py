@@ -83,7 +83,8 @@ def build(run, view, boot, script, medians=True, source=True):
             packed = _pack(items)
             data["previews_note"] = ("The signal previews were left out of this copy of the report to keep the "
                                      "file small.")
-        data["manifest"] = {x: man[x] for x in ("n", "vk", "labels_vk", "features", "feature_labels", "ranks")}
+        data["manifest"] = {x: man[x] for x in ("n", "vk", "labels_vk", "features", "feature_labels", "ranks",
+                                                    "values")}
         data["manifest"].update(part_size=max(1, man["n"]), parts=1, stamp="export")
         data["previews"] = packed
     except (RV.SweepUnavailable, KeyError, OSError, ValueError, RuntimeError) as e:

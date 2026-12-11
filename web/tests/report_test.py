@@ -522,8 +522,27 @@ def check_browser(srv, run, ck, chromium):
         pg.locator(".nt-ev-radar-show").first.uncheck()
         assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-radar')).display") == "none"
         pg.locator(".nt-ev-radar-show").first.check()
+        # 0.1.35: feature histograms under the radar (off by default): all events while no point is clicked,
+        # the clicked event's cluster with the event marked (a dark line) once one is
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-hist')).display") == "none"
+        pg.locator(".nt-ev-hist-show").first.check()
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-hist')).display") == "block"
+        pg.wait_for_function("document.querySelector('.nt-ev-hist').getAttribute('data-shows') === 'all'", timeout=30000)
+        assert pg.evaluate("document.querySelector('.nt-ev-hist').height") > 200
+        dark = ("(sel => { const c = document.querySelector(sel), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;"
+                " let n = 0, ink = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] < 40 && d[i+1] < 50 && d[i+2] < 60) n++;"
+                " if (d[i] < 235) ink++; } return [n, ink]; })")
+        n_all, ink_all = pg.evaluate(dark + "('.nt-ev-hist')")
         pg.evaluate("document.getElementById('explorer3d').emit('plotly_click', {points: [{curveNumber: 0, pointNumber: 2}]})")
         pg.wait_for_function("document.querySelector('.nt-ev-pos').textContent.indexOf('3 of') === 0", timeout=30000)
+        shows = pg.evaluate("document.querySelector('.nt-ev-hist').getAttribute('data-shows')")
+        assert shows.startswith("C") and shows.endswith(f"K{run['final_k']}"), shows
+        n_ev, ink_ev = pg.evaluate(dark + "('.nt-ev-hist')")
+        assert ink_all > 2000 and ink_ev > 2000 and n_ev > n_all + 100, (n_all, n_ev, ink_all, ink_ev)
+        man = srv.session().get(f"{srv.base}/api/cluster/{rid}/previews?vk={run['final_k']}").json()
+        assert len(man["values"]) == man["n"] and len(man["values"][0]) == len(man["features"]), "manifest values"
+        print(f"  [browser] Show histograms: {len(man['features'])} feature histograms, all events, then the clicked "
+              f"event's cluster ({shows}) with the event marked")
         sizes = pg.evaluate("document.getElementById('explorer3d').data[0].marker.size")
         assert isinstance(sizes, list) and sizes[2] > sizes[0], sizes
         pg.locator(".nt-ev-next").first.click()
@@ -532,6 +551,9 @@ def check_browser(srv, run, ck, chromium):
         assert view and view.startswith(f"/cluster-view/?run={rid}&k={run['final_k']}&ev="), view
         pg.keyboard.press("Escape")
         pg.wait_for_function("typeof document.getElementById('explorer3d').data[0].marker.size === 'number'")
+        pg.wait_for_function("document.querySelector('.nt-ev-hist').getAttribute('data-shows') === 'all'", timeout=30000)
+        pg.locator(".nt-ev-hist-show").first.uncheck()
+        assert pg.evaluate("getComputedStyle(document.querySelector('.nt-ev-hist')).display") == "none"
         pg.locator(".nt-ev-show").first.uncheck()
         pg.evaluate("document.getElementById('explorer3d').emit('plotly_hover', {points: [{curveNumber: 1, pointNumber: 0}]})")
         time.sleep(0.6)
@@ -704,6 +726,8 @@ def check_browser(srv, run, ck, chromium):
                " let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 200) n++; return n; })")
         assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-canvas')") > 500, "preview drawn"
         assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-radar')") > 300, "radar drawn"
+        q.locator(".nt-ev-panel .nt-ev-hist-show").first.check()
+        assert q.evaluate(ink + "('.nt-ev-panel .nt-ev-hist')") > 1000, "histograms drawn in the exported copy"
         pos = q.locator(".nt-ev-panel .nt-ev-pos").first.inner_text()
         q.locator(".nt-ev-panel .nt-ev-next").first.click()
         time.sleep(0.3)
@@ -722,7 +746,7 @@ def check_browser(srv, run, ck, chromium):
         assert q2.locator("#nt-chosen-banner a").count() == 0
         assert not net, f"the exported report asked the network for {net[:3]}"
         assert not errors, "browser errors:\n" + "\n".join(errors)
-        print("  [browser] exported report opened from disk with no server: names, previews, radar, ◀ ▶, "
+        print("  [browser] exported report opened from disk with no server: names, previews, radar, histograms, ◀ ▶, "
               "Explore other K; no pencils, colors, View in Tagger or links; no network requests")
         b.close()
 
